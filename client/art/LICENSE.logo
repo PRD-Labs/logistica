@@ -1,0 +1,14 @@
+The PRD Labs name and logo are not covered by the GNU General Public License
+that covers the rest of Logistica Ultima: post finem. They belong to PRD Labs.
+All rights reserved.
+
+The logo is in these files:
+
+    client/art/prdlabs.png      the picture
+    client/splash.bin           the same, converted for the Commodore 64
+    build/logistica.d64         in the program LOGISTICA, the boot splash
+
+To build and share a version of the game without it, delete the first two and run
+
+    make clean
+    make LOGO=no
