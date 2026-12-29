@@ -9,12 +9,15 @@ All integers are little-endian.
 
 ## Disks
 
-Everything travels on a 35-track `.d64` image, usually attached to an email.
+Everything travels on a 35-track `.d64` image, usually attached to an email. A player with
+a real C64 is sent the files of the report disk as plain attachments instead, byte for byte
+the same, and may send `OUTBOX` alone. The client reads them whether they were saved as
+SEQ, PRG or USR.
 
 | disk | files |
 |---|---|
 | first, from the server | `LOGISTICA` (prg, the splash and loader), `POST FINEM` (prg, the game), `CODEBOOK`, `INBOX` |
-| reports, from the server | `INBOX` |
+| reports, from the server | `INBOX`, and `UPDATE 1`... if his game is not the current one |
 | orders, to the server | the player's own disk; only `OUTBOX` is read |
 
 `CODEBOOK` is one line, as typed. `INBOX` and `OUTBOX` are one or more armoured
@@ -39,7 +42,7 @@ as are leading `>` marks.
 
 ## Envelope
 
-`kind u8` (1 orders, 2 report), `warlord u16`, `tag 8 bytes`, ciphertext.
+`kind u8` (1 orders, 2 report, 3 rulebook, 4 update), `warlord u16`, `tag 8 bytes`, ciphertext.
 
 Speck64/128 in SIV mode. From the 16-byte codebook key, encrypt the blocks
 `i,0,0,0,0,0,0,0` for i = 0..3; blocks 0-1 are the MAC key, 2-3 the encryption key.
@@ -54,36 +57,61 @@ a game: good enough that rivals cannot forge orders, not meant for real secrets.
 Order messages carry a sequence number and each one counts once, whoever
 mails it. The `From:` address is never trusted.
 
+## Rulebook
+
+The client has no list of its own of resources, order words, jobs, ambitions, kinds
+of place or help pages. It learns them from the rulebook, kind 3, which leads the
+`INBOX` until the player's orders show that he has the current one. `book.py` makes it.
+
+`version u8`, `book u16` (a checksum of what follows), then records:
+`tag, code, kind, flags, next` (u8 each), `word`, `reads` (each: length u8, text).
+Skip a tag you do not know. In `reads`, `%` stands for the argument.
+
+| tag | what | kind | flags | next |
+|---|---|---|---|---|
+| `V` | a step | argument, below | 1 may open a slip, 2 nothing follows; bits 3-7: the step that must come before | the step that must follow |
+| `I` | something to take or trade | | 1 has a count, 2 can be traded, 4 said without `TAKE`, 8 on any slip, 16 said after `TAKE` | the most allowed |
+| `C` | a slip of one line | argument | | |
+| `J` | a job, for `WORK` | what the shares add up to | | |
+| `M` | short for several steps, in `reads`: `*` the place, a bar between steps | argument | | |
+| `A` | an ambition; `word` is the question to ask | argument | | the key that picks it |
+| `K` | a kind of place | its colour | 1 second number is in tens, 2 first number is food, 4 `?` until seen | |
+| `H` | a piece of help page `code`, squeezed | | | |
+| `D` | who goes if no men are named | | | |
+
+Arguments: 0 none, 1 a place, 2 a direction and days, 3 days, 4 a number or none,
+5 a number, 6 so much of an item, 7 a name, 9 shares among the jobs. Records may share
+a code: the first with something in `reads` is shown, and the others are other words
+for it. Step 20, `EVERY`, belongs to the `OFFER` before it.
+
 ## Orders
 
-`version u8 = 2`, `seq u16`, `count u8`, then for each order `op u8`, `flags u8`
-(1 horses, 2 raft, 4 courier rides, 8 ship, 16 the warlord goes too; the top three bits are days of food past two for the
-messenger who carries the order) and:
+**The first three bytes never change**, so the server can always tell which game wrote
+them: `version u8 = 3`, `client build u16`. Then `seq u16`, `book u16` (the rulebook the
+client has, or 0), `count u8`, and for each order:
 
-| op | body |
+| shape | body |
 |---|---|
-| 1 send | origin u16, men u16, arms u16, carts u8, cargo u16, guns u16, rounds u16, make u8 (0 = steward's choice), text (u8 length), steps |
-| 2 work | origin u16, 4 x u8 tenths: fields, scrap, arms, walls |
-| 3 band | band number u8, steps |
-| 4 ambition | kind u8 (1 bread, 2 crown, 3 road, 4 throne), n u16, name (u8 length) |
-| 5 tell everyone where I am | nothing |
-| 6 bargain | number u16, u8: 1 accept, 2 end |
+| 1 send | origin u16, items, text, steps |
+| 2 band | band number u8, items, steps |
+| 3 command | code u8, origin u16, items, `count u8` and that many u16, text |
 
-Steps: count u8 (at most 12), then `verb u8, a u16, n u16`. Text is at most 160 bytes. Verbs 1-15: go (a = handle),
-head (a = 1-8 clockwise from north, n days), wait, drop (n), talk (n = gift),
-storm, raid, hold, dig, settle, return, board, arm,
-offer, for. Offer and for come in pairs: a = goods (1 food, 2 scrap, 3 arms, 4 guns, 5 rounds) +
-16 x make + 256 x days between caravans (offer only), n = how much. Makes 1-6: American, Latin,
-European, African, Asian, Pacific.
+Items: `count u8`, then `code u8, n u16`. Steps: `count u8` (at most 12), then
+`verb u8, a u16, n u16`; a is a handle, a direction 1-8 clockwise from north, or an item
+code. Text: length u8, at most 160 bytes. An ambition is a command.
 
 ## Reports
 
-`version u8`, `serial u16`, `day u16`, `last orders seq u16`, then the seat's books:
-handle, souls, food/10, scrap, arms, horses, guard (u16 each); walls, four work
-shares and ships in harbour (u8); a count (u8) of `make u8, guns u16, rounds u16`; renown u16; rank, of, ambition kind (u8); ambition n and progress (u16).
-On the road the seat's handle is 0 and the books are the band's.
+`version u8`, `serial u16`, `day u16`, `last orders seq u16`, `seat u16` (0 on the road),
+`book u16`, then sections of `tag u8, length u16, data`. Skip a tag you do not know.
 
-Then `count u8` marks: `kind u8, number u8, handle u16, day u16, a u16, b u16, name`.
+`B`, what the seat has, ready to be shown. The client does not know what any of it
+means. Entries: `1, label (u8 length), number u24, u8` (not 0: alarm), or `2, colour u8,
+text, 0`.
+
+`T`, texts, each ending in 0.
+
+`M`, marks: `kind u8, number u8, handle u16, day u16, a u16, b u16, name (u8 length)`.
 
 | kind | a | b |
 |---|---|---|
@@ -95,5 +123,29 @@ Then `count u8` marks: `kind u8, number u8, handle u16, day u16, a u16, b u16, n
 | 5 band, 6 courier | men | day due |
 | 7 glass | | |
 
-Then `count u8` texts, each ending in 0. Bytes 128 up are entries in
-`data/phrases.txt`; both ends must be built from the same file.
+In texts, bytes 128 up are entries in `data/phrases.txt`; client and server must be
+built from the same file.
+
+## Updates
+
+**This section never changes.** A game of any age must be able to read it, because
+its owner can be reached only by email.
+
+If the last build a client reported is lower than the one in `build/logistica.d64`, or it has
+not reported one yet, every report disk also carries the current game as SEQ files
+`UPDATE 1`, `UPDATE 2` and so on, not armoured. Each is at most 16,400 bytes:
+
+| at | |
+|---|---|
+| 0 | kind u8 = 4, warlord u16, tag 8 bytes, as in the envelope, but what follows is **not** encrypted |
+| 11 | form u8 = 1 |
+| 12 | build u16 |
+| 14 | part u8, parts u8 |
+| 16 | file to replace: length u8, name |
+| | a piece of the program file |
+
+A client ignores an update whose build is not higher than its own, and reads the turn as
+usual. To go back to older code, build it again: it gets a new, higher number.
+
+The client checks the tag of each part, joins them on the player's own disk as `NEW
+GAME`, then deletes the old file and renames the new one.

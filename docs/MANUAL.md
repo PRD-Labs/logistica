@@ -85,7 +85,7 @@ One slip can lay a road:
     RETURN
 
 When you are done, `S` seals the slips and writes them on your disk as `OUTBOX`.
-Email the disk to the server.
+Email the disk to the server, or just the file `OUTBOX`.
 
 ## Letters
 
@@ -140,7 +140,7 @@ or 40 rations, and you choose.
 
 **Rounds fit only guns of their own make.** There are six: American, Latin,
 European, African, Asian, Pacific. Say which if you have several:
-`TAKE 10 AMERICAN GUNS 500 AMERICAN ROUNDS`. One make to a slip. Say nothing and
+`TAKE 10 AMERICAN GUNS 500 AMERICAN ROUNDS`. Say nothing and
 the steward hands out whichever he has most use of.
 
 ## Ships
@@ -171,6 +171,21 @@ If a messenger cannot find you, his satchel waits where he gave up.
 
 Your reports arrive on a disk of their own. Press `F`, put it in when you are
 asked, then put your own disk back. Your campaign lives on your own disk.
+
+On a real C64 your reports are plain files attached to the email, `INBOX` and sometimes
+`UPDATE 1` and `UPDATE 2`. Save them under those names on any disk. If you save them on
+your own, there is nothing to swap: press `F` and leave it in. The game deletes `INBOX`
+once it has read it, to make room for the next.
+
+Now and then the disk also has a newer game on it. Yours will say so and offer to
+install it. Say `Y`. If the update is on another disk it asks you to change them,
+twice each way. It takes several minutes on a real drive. The old game stays until the new one has been checked and
+written, and your campaign is not touched. You can put it off: `U` on the main screen
+does it later. Then load the game again. If the power fails at the very end and
+`LOAD"*",8` no longer finds the game, `LOAD"NEW GAME",8` will.
+
+The words you can use, and what there is to carry and trade, also come on the disk.
+They can change during a war. `HELP` always shows the current ones.
 
 Everything a party saw, leg by leg, arrives together when they get home. Big
 parties spare a runner for news that will not wait. What you read is as old as

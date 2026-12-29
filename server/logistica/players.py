@@ -32,13 +32,14 @@ def check_email(db, email):
         raise No(f"{email} already has a living warlord")
 
 
-def add(db, name, email=None, near=None):
+def add(db, name, email=None, near=None, files=False):
+    """files: he has a real C64. Somebody makes his first disk; the rest is plain files."""
     if email:
         check_email(db, email)
     world = World(db)
     w = world.enrol(name, email, near)
-    db.execute("UPDATE warlord SET confirmed=true WHERE id=%s", (w["id"],))     # the umpire vouches for him
-    w["confirmed"] = True
+    db.execute("UPDATE warlord SET confirmed=true, files=%s WHERE id=%s", (files, w["id"]))     # the umpire vouches for him
+    w["confirmed"], w["files"] = True, files
     mail.send_satchels(db, world, w)
     return w
 
@@ -93,10 +94,21 @@ def write(path, data):
     os.replace(tmp, path)
 
 
+def write_report(db, folder, stem, w, span):
+    """STEM.d64, or for a real C64 a folder STEM with the files in it."""
+    folder = Path(folder)
+    if not w["files"] or span[2]:
+        return write(folder / f"{stem}.d64", disks.make(db, w, *span))
+    for old in (folder / stem).glob("UPDATE *"):
+        old.unlink()
+    for name, data in disks.files(db, w, *span):
+        write(folder / stem / name, data)
+
+
 def write_turn(db, folder, day):
     """One disk per player for a turn just run: DIR/turn-00078/report-morgan.d64"""
     from .manual import tag
     rows = db.execute("SELECT * FROM warlord WHERE id IN (SELECT warlord FROM payload WHERE day=%s) ORDER BY id", (day,)).fetchall()
     for w in rows:
-        write(Path(folder) / f"turn-{day:05d}" / f"report-{tag(db, w)}.d64", disks.make(db, w, *disks.due(db, w)))
+        write_report(db, Path(folder) / f"turn-{day:05d}", f"report-{tag(db, w)}", w, disks.due(db, w))
     return len(rows)

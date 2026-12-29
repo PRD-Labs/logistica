@@ -14,6 +14,7 @@ you what they saw. Nothing else ever tells you anything.
 | `docs/MANUAL.md` | how to play; give this to players |
 | `docs/PROTOCOL.md` | the coded message, byte by byte |
 | `server/logistica/rules.py` | every number you might want to tune |
+| `server/logistica/book.py` | what the C64 is told about the rules |
 | `build/logistica.d64` | the game disk |
 
 ![The opening and main screens on a Commodore 64](docs/screens.png)
@@ -64,6 +65,22 @@ disk for you to hand over. `player list`, `show`, `codebook`, `rekey`, `email`,
 `remove` ends that warlord's game for good. `rekey` is for a codebook that got out;
 typing the new one into the C64 keeps the campaign.
 
+### Real machines
+
+An emulator reads `.d64` images. A real C64 does not, so somebody has to make the first
+floppy. For a player with real hardware:
+
+    python -m logistica player add MORGAN --email m@example.org --real --disk morgan.d64
+
+Copy `morgan.d64` to a floppy and post it to him. That disk is not emailed. From then on
+his turns are attached as the plain files his machine reads: `INBOX`, and `UPDATE 1`, `UPDATE
+2` when there is a newer game. He saves them from his mail program onto any disk,
+his own included, as SEQ or PRG. He sends back just `OUTBOX`, or a disk image.
+
+The server answers the way a player last wrote: an image for an image, files for a
+file. `player send MORGAN files` or `disks` sets it by hand. With `--payloads` and in
+manual turns, he gets a folder `report-morgan/` instead of `report-morgan.d64`.
+
 ### Playtesting
 
     python -m logistica newworld --playtest PRAGUE
@@ -76,6 +93,33 @@ starts near the town you name; `NEAR` from anyone after that is ignored. Each
 newcomer is told the name of his nearest rival, the town, and roughly which way it
 lies. Players already seated do not move. The spacing is `PLAYTEST_APART` in
 `rules.py`. Turn it off before a real game.
+
+## Changing the game
+
+**Rules, words and resources need no new client.** The C64 is sent a rulebook with
+everything it must know: resources, order words, jobs, ambitions, kinds of place, help.
+Change it on the server and each player gets the new one with his next reports.
+
+A simple resource, one that is only found, carried, looted and traded, is one line in
+`EXTRAS` in `rules.py`:
+
+    EXTRAS = [dict(name="medicine", weight=.2, start=5, dig=.05)]
+
+One that *does* something, as food feeds people, also needs its rule written in
+`engine.py`. Adding to the end of `EXTRAS` is safe in the middle of a war. Removing or
+reordering is not, and towns get their starting stock only when a world is made.
+
+**A new client goes out by itself.** Every order disk says which build wrote it. When
+that is older than the one in `build/logistica.d64`, his next report disk carries the new game and
+his C64 offers to install it. The build number in `client/BUILD` goes up by itself when
+`make` finds the client changed: commit it. The splash is not updated, only the game.
+
+**The world is not carried over.** This is an alpha: when the database changes, wipe it.
+Everyone must join again.
+
+    python -m logistica newworld --wipe
+
+`--wipe` ends the old war for good. It drops the game's own tables and nothing else.
 
 ## Payloads
 
@@ -112,7 +156,7 @@ No cron and no email: one folder of disks.
 
 `run` takes the orders off the disks, passes a day in the database and writes
 everybody a new report disk. If a disk cannot be read it stops and does nothing;
-`--force` goes on without it. Used order disks move to `game/done/turn-00079/` with a
+`--force` goes on without it. An `OUTBOX` on its own will do too, as `order-morgan.seq`. Used order disks move to `game/done/turn-00079/` with a
 copy of the reports. The seal on the orders says whose they are, so any name that
 starts with `order` will do.
 
@@ -130,7 +174,7 @@ Play from that disk: your campaign is saved on it.
 
 To send orders, seal them with `S` and email that disk to the server. Reports come
 back on another disk; press `F` in the game and put it in when asked, then put your
-own back. With an emulator, detach a disk before you email it, so it is all written.
+own back. On a real C64 they come as plain files: see "Real machines". With an emulator, detach a disk before you email it, so it is all written.
 
 `tools/d64.py` lists, reads and changes what is on a disk image.
 

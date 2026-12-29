@@ -6,6 +6,7 @@ import json
 import math
 import os
 import random
+import re
 from pathlib import Path
 import numpy as np
 import psycopg
@@ -21,12 +22,18 @@ def connect(dsn=None):
     return psycopg.connect(dsn or os.environ.get("LOGISTICA_DB", "dbname=logistica"), row_factory=dict_row)
 
 
-def create_world(db, seed=None):
+def tables():
+    return re.findall(r"^CREATE TABLE (\w+)", (HERE / "schema.sql").read_text(), re.M)
+
+
+def create_world(db, seed=None, wipe=False):
     seed = seed if seed is not None else random.SystemRandom().randrange(2 ** 31)
     rng = random.Random(seed)
     w = np.load(DATA / "world.npz")
     terr, mass = w["terrain"], w["landmass"]
     with db.cursor() as cur:
+        if wipe:                                # the game's own tables, and nothing else in the database
+            cur.execute(f"DROP TABLE IF EXISTS {', '.join(tables())} CASCADE")
         cur.execute((HERE / "schema.sql").read_text())
         cur.executemany("INSERT INTO meta VALUES (%s,%s)",
                         [("day", str(R.FIRST_DAY)), ("seed", str(seed))])
@@ -41,13 +48,13 @@ def create_world(db, seed=None):
         cur.executemany("INSERT INTO ruin VALUES (%s,%s,%s,%s)",
                         [(int(r["cell"]), r["name"], *guns[r["country"]]) for r in rows if r["kind"] == "glass"])
         rows = [r for r in rows if r["kind"] == "town"]
-        with cur.copy("COPY place (id,name,kind,pop,food,scrap,arms,horses,walls,guard,ruin,per100,make,gear) FROM STDIN") as cp:
+        with cur.copy("COPY place (id,name,kind,pop,food,scrap,arms,horses,walls,guard,ruin,per100,make,gear,stores) FROM STDIN") as cp:
             for r in rows:
                 pop = int(rng.uniform(60, 160) + 55 * max(0, math.log10(int(r["oldpop"]) + 1) - 2))
                 cp.write_row((int(r["cell"]), r["name"], "town", pop, pop * rng.randint(15, 50),
                               rng.randint(0, 40), int(pop * rng.uniform(.03, .1)), rng.choice([0, 0, 2, 4, 9]),
                               rng.choice([0, 0, 0, 1, 1, 2]), 0, int(100 + int(r["oldpop"]) ** .5),
-                              *guns[r["country"]], json.dumps(seed_guns(rng, pop, *guns[r["country"]]))))
+                              *guns[r["country"]], json.dumps(seed_guns(rng, pop, *guns[r["country"]])), json.dumps(seed_stores(rng, pop))))
         cur.executemany("INSERT INTO ship (id,name,cell) VALUES (%s,%s,%s)", seed_ships(rng, terr, rows))
     db.commit()
     return seed
@@ -58,6 +65,12 @@ def seed_guns(rng, people, per100, make):
     n = people * per100 / 100 * R.OLD_WORLD_LEFT
     n = int(n) + (rng.random() < n % 1)
     return {str(make): [n, int(n * R.ROUNDS_PER_GUN * rng.uniform(.5, 1.5))]} if n else {}
+
+
+def seed_stores(rng, people):
+    """The simple resources, as rules.EXTRAS says."""
+    n = {str(i): int(people * e.get("start", 0) / 100 * rng.uniform(.5, 1.5)) for i, e in enumerate(R.EXTRAS)}
+    return {k: v for k, v in n.items() if v}
 
 
 def seed_ships(rng, terr, towns):

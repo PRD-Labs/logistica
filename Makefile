@@ -12,11 +12,11 @@ else
 BOOT = build/boot.prg
 endif
 all: build/logistica.d64
-client/gen.h: tools/genheader.py data/phrases.txt server/logistica/rules.py server/logistica/wire.py
+client/gen.h: client/main.c client/asm.s client/ascii.h tools/genheader.py data/phrases.txt server/logistica/rules.py server/logistica/wire.py
 	$(PY) tools/genheader.py
 build/logistica.prg: client/main.c client/asm.s client/gen.h client/ascii.h
 	mkdir -p build
-	$(CL65) -t c64 -Oirs -Cl -o $@ -m build/logistica.map -Ln build/logistica.lbl client/main.c client/asm.s
+	$(CL65) -t c64 -Os -Cl -Wl -D,__STACKSIZE__=0x0200 -o $@ -m build/logistica.map -Ln build/logistica.lbl client/main.c client/asm.s
 # the splash: made from client/art by tools/makesplash.py, and kept in client/
 build/boot.prg: client/boot.s client/boot.cfg client/splash.bin
 	mkdir -p build

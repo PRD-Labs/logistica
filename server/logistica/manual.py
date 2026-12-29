@@ -36,9 +36,14 @@ def read_disk(db, path):
             raise cipher.Garbled(f"there is no living warlord {wid}")
         if kind != cipher.ORDERS:
             break
-        seq, orders = W.unpack_orders(cipher.unseal(bytes(w["key"]), env))
+        plain = cipher.unseal(bytes(w["key"]), env)
+        try:
+            seq, edition, orders = W.unpack_orders(plain)
+        except W.Outdated as e:
+            e.wid = wid
+            raise
         done = db.execute("SELECT 1 FROM orders WHERE warlord=%s AND seq=%s", (wid, seq)).fetchone()
-        return w, seq, None if done else orders
+        return dict(w, book=edition, client=W.client(plain), files=len(data) not in disks.SIZES), seq, None if done else orders
     raise cipher.Garbled("there are no orders in its OUTBOX")
 
 
@@ -46,7 +51,7 @@ def check(db, folder):
     """Read every order disk. Returns ([(path, warlord, seq, orders)], [(path, complaint)])."""
     good, bad = [], []
     for path in sorted(Path(folder).iterdir()):
-        if not re.fullmatch(r"orders?\b.*\.d64", path.name, re.I) or not path.is_file():
+        if not re.fullmatch(r"orders?\b[^.]*(\.(d64|seq|prg|txt))?", path.name, re.I) or not path.is_file():
             continue
         try:
             w, seq, orders = read_disk(db, path)
@@ -55,20 +60,24 @@ def check(db, folder):
                 raise cipher.Garbled(f"it holds the same orders as {twin.name}")
             good.append((path, w, seq, orders))
         except (cipher.Garbled, W.BadOrder) as e:
-            bad.append((path, str(e)))
+            bad.append((path, e))
     return good, bad
 
 
 def run(db, folder, days=1):
     """Carry out the folder's orders and pass the time, inside one transaction.
     Returns (day, the disks read). The caller commits, then writes the files."""
-    good, _ = check(db, folder)
+    good, bad = check(db, folder)
     db.execute("SELECT pg_advisory_xact_lock(1945)")
     world = World(db)
+    for _path, e in bad:
+        if isinstance(e, W.Outdated):           # his report disk will have the new game on it
+            db.execute("UPDATE warlord SET client=%s WHERE id=%s", (e.client, e.wid))
     for _path, w, seq, orders in good:
         if orders is not None:
             db.execute("INSERT INTO orders (warlord, seq, body) VALUES (%s,%s,%s)", (w["id"], seq, json.dumps(orders)))
-            db.execute("UPDATE warlord SET confirmed=true, last_seq=greatest(last_seq,%s), last_order_day=%s WHERE id=%s", (seq, world.day, w["id"]))
+            db.execute("UPDATE warlord SET confirmed=true, last_seq=greatest(last_seq,%s), last_order_day=%s, book=%s, client=%s, files=%s WHERE id=%s",
+                       (seq, world.day, w["book"], w["client"], w["files"], w["id"]))
     for _ in range(days):
         world.turn()
     for w in world.q("SELECT * FROM warlord WHERE alive OR id IN (SELECT warlord FROM report WHERE delivered IS NOT NULL AND NOT mailed) "
@@ -85,10 +94,8 @@ def write_reports(db, folder, archive=None, read=()):
                         "(SELECT v::int FROM meta WHERE k='day')) ORDER BY id").fetchall():
         span = disks.due(db, w)
         if span:
-            data, name = disks.make(db, w, *span), f"report-{tag(db, w)}.d64"
-            players.write(Path(folder) / name, data)
-            if archive:
-                players.write(Path(archive) / name, data)
+            for d in filter(None, (folder, archive)):
+                players.write_report(db, d, f"report-{tag(db, w)}", w, span)
             n += 1
     for path, *_ in read:
         path.replace(Path(archive) / path.name)

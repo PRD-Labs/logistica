@@ -55,7 +55,7 @@ class Player:
         self.marks, self.texts, self.serial = {}, [], 0
         assert "joined" in self.mail(f"JOIN {name}" + (f" NEAR {near}" if near else ""))
         letter = db.execute("SELECT * FROM outbox WHERE to_addr=%s", (self.addr,)).fetchone()
-        first = d64.D64(mail.attachment(db, letter["disk"])[1])
+        first = d64.D64(mail.attachments(db, letter["disk"])[0][1])
         assert list(first.files()) == ["LOGISTICA", "POST FINEM", "CODEBOOK", "INBOX"]     # the game comes with the first disk
         code = first.read("CODEBOOK").decode().strip()
         assert code in letter["body"]
@@ -75,7 +75,7 @@ class Player:
 
     def order(self, *orders):
         self.seq += 1
-        env = cipher.seal(self.key, cipher.ORDERS, self.wid, W.pack_orders(self.seq, orders))
+        env = cipher.seal(self.key, cipher.ORDERS, self.wid, W.pack_orders(self.seq, orders, self.book, disks.game()[0]))
         self.last = "Dear clerk,\n" + cipher.armour(env)
         return self.mail("Here is my disk.", order_disk(env))
 
@@ -84,6 +84,15 @@ class Player:
         r = self.db.execute("SELECT cell FROM known WHERE warlord=%s AND h=%s", (self.wid, h)).fetchone()
         return r and r["cell"]
 
+    def peek(self, h):
+        """What the seat really has. The report only says it in words."""
+        w = self.db.execute("SELECT * FROM warlord WHERE id=%s", (self.wid,)).fetchone()
+        at = self.db.execute("SELECT * FROM party WHERE id=%s", (w["party"],)).fetchone() if w["party"] else \
+            self.db.execute("SELECT * FROM place WHERE id=%s", (w["seat"],)).fetchone()
+        at = at or dict(gear={}, men=0)
+        ships = bool(at.get("ship")) if not h else self.db.execute("SELECT count(*) n FROM ship WHERE cell=%s", (w["seat"],)).fetchone()["n"]
+        return dict(gear={int(k): v for k, v in at["gear"].items()}, pop=at.get("pop", at.get("men")), ships=int(ships), renown=w["renown"])
+
     def h(self, cell, name="X"):
         """The player's number for a cell, as if he had been told of it."""
         World(self.db).learn(self.wid, [dict(kind=W.RUIN, cell=cell, name=name, a=0)])
@@ -91,14 +100,18 @@ class Player:
 
     def read(self):
         for r in self.db.execute("DELETE FROM outbox WHERE to_addr=%s AND disk IS NOT NULL RETURNING *", (self.addr,)).fetchall():
-            disk = d64.D64(mail.attachment(self.db, r["disk"])[1])
+            disk = d64.D64(mail.attachments(self.db, r["disk"])[0][1])
             for env in cipher.dearmour(disks.from_petscii(disk.read("INBOX"))):
+                if env[0] == cipher.RULEBOOK:
+                    self.book = int.from_bytes(cipher.unseal(self.key, env)[1:3], "little")
+                    continue
                 rep = W.unpack_report(cipher.unseal(self.key, env))
+                assert rep["book"] == self.book
                 if rep["serial"] <= self.serial:
                     continue                                    # disks repeat themselves
                 assert rep["serial"] == self.serial + 1
                 self.serial = rep["serial"]
-                self.seat, self.day = dict(rep["seat"], id=self.cell(rep["seat"]["h"])), rep["day"]
+                self.seat, self.day, self.lines = dict(self.peek(rep["h"]), h=rep["h"], id=self.cell(rep["h"]), shown=rep["books"]), rep["day"], rep["lines"]
                 self.texts += rep["texts"]
                 for m in rep["marks"]:
                     if m["kind"] == W.GONE:
@@ -601,7 +614,7 @@ def test_a_hostile_year(db):
 
 def on_disk(w, data):
     text = disks.from_petscii(d64.D64(data).read("INBOX"))
-    return [W.unpack_report(cipher.unseal(bytes(w["key"]), e)) for e in cipher.dearmour(text)]
+    return [W.unpack_report(p) for e in cipher.dearmour(text) if (p := cipher.unseal(bytes(w["key"]), e)) and e[0] == cipher.REPORT]
 
 
 def test_players_and_their_disks(db, tmp_path):
@@ -622,7 +635,7 @@ def test_players_and_their_disks(db, tmp_path):
             mail.send_satchels(db, game, game.warlord(x["id"]))
         assert players.write_turn(db, tmp_path, game.day) == 2
     f = tmp_path / f"turn-{game.day:05d}" / "report-nell.d64"
-    assert list(d64.D64(f.read_bytes()).files()) == ["INBOX"]   # only the first disk carries the game
+    assert list(d64.D64(f.read_bytes()).files()) == ["INBOX", "UPDATE 1", "UPDATE 2"]     # not a word from his machine yet
     assert [r["serial"] for r in on_disk(w, f.read_bytes())] == [2, 3, 4]        # no orders yet: he may have missed some
     with pytest.raises(cipher.Garbled):
         on_disk(o, f.read_bytes())                              # nobody else can open it
@@ -685,7 +698,7 @@ def test_a_turn_by_hand(db, tmp_path, monkeypatch):
     done = tmp_path / "done" / f"turn-{now:05d}"
     assert manual.write_reports(db, tmp_path, done, read) == 3
     assert (done / "Order-BOB.D64").exists() and not (tmp_path / "Order-BOB.D64").exists() and (done / "report-cy.d64").exists()
-    assert on_disk(bob, (tmp_path / "report-bob.d64").read_bytes())[-1]["seat"]["work"] == [6, 1, 1, 2]
+    assert on_disk(bob, (tmp_path / "report-bob.d64").read_bytes())[-1]["lines"][0] == "fields 6, scrap 1, arms 1, walls 2"
     (tmp_path / "order-bob.d64").write_bytes(disk(bob, 1, work))                        # he forgot to seal new ones
     assert manual.check(db, tmp_path)[0][0][3] is None
     manual.run(db, tmp_path)
@@ -710,3 +723,168 @@ def test_playtesters_start_together(db, town):
     a, b = ps[1], min((q for q in ps if q is not ps[1]), key=lambda q: g.days(q.seat["id"], ps[1].seat["id"]))
     db.execute("DELETE FROM meta WHERE k='playtest'")
     assert min(g.days(Player(db, "LATE").seat["id"], s) for s in seats) >= 12
+
+
+def test_the_rulebook_goes_until_it_is_known(db, tmp_path, monkeypatch):
+    from logistica import book, players
+    ann = players.add(db, "ANN", None, "PRAGUE")
+    n = lambda: players.get(db, str(ann["id"]))
+    kinds = lambda d: [e[0] for e in cipher.dearmour(disks.from_petscii(d64.D64(d).read("INBOX")))]
+    made = lambda: kinds(disks.make(db, n(), *disks.due(db, n())))
+    assert made()[0] == cipher.RULEBOOK
+    order = lambda seq, b: cipher.seal(bytes(ann["key"]), cipher.ORDERS, ann["id"], W.pack_orders(seq, [dict(op=W.SPREAD)], b))
+    from logistica import manual
+
+    def go(seq, b):
+        (tmp_path / "order-ann.d64").write_bytes(order_disk(order(seq, b)))
+        manual.run(db, tmp_path)
+        w = World(db)
+        mail.send_satchels(db, w, w.warlord(ann["id"]))
+    go(1, 0)
+    assert cipher.RULEBOOK in made()                            # he wrote without it
+    go(2, book.number())
+    assert cipher.RULEBOOK not in made()                        # he has it
+    monkeypatch.setattr(R, "EXTRAS", [dict(name="medicine", weight=.2, start=5, dig=.05)])
+    assert made()[0] == cipher.RULEBOOK                         # the rules have changed
+
+
+def test_one_line_adds_a_resource(db, monkeypatch):
+    """Nothing but rules.EXTRAS says what medicine is."""
+    from logistica import db as D
+    monkeypatch.setattr(R, "EXTRAS", [dict(name="medicine", weight=.2, start=5, dig=.5), dict(name="salt", weight=1, start=0)])
+    assert any(D.seed_stores(random.Random(1), 1000))
+    a, b = two_neighbours(db, monkeypatch)
+    have = lambda p: db.execute("SELECT stores FROM place WHERE id=%s", (p.seat["id"],)).fetchone()["stores"]
+    db.execute("""UPDATE place SET stores='{"0":500}' WHERE id=%s""", (a.seat["id"],))
+    db.execute("""UPDATE place SET stores='{}' WHERE id=%s""", (b.seat["id"],))
+    a.order(slip(a, ("GO", b.seat["id"]), "TALK", "RETURN", men=2, carts=1, cargo=30, stores={"0": 100, "1": 5}))
+    turn(db, a)
+    assert have(a) == {"0": 400} and a.seat["shown"]["medicine"] == 400
+    assert any("100 medicine" in t and "0 salt: it is all there was" in t for t in a.texts), a.texts
+    turn(db, a, b, days=35)
+    assert have(a) == {"0": 500}, a.texts                       # carried there and back
+    a.order(offer(a, b.seat["id"], (6, 0, 200), (R.FOOD, 0, 100), men=2, cargo=40))
+    turn(db, a, b, days=12)
+    r = db.execute("SELECT id FROM route").fetchone()
+    assert r and any("200 medicine" in t for t in b.texts), b.texts
+    b.order(dict(op=W.DEAL, id=r["id"], what=W.ACCEPT))
+    turn(db, a, b, days=40)
+    assert have(b) == {"0": 200} and have(a) == {"0": 300}, a.texts[-6:] + b.texts[-6:]
+    w = World(db)                                               # digging, looting, handing over
+    p = dict(men=20, carts=2, gear={}, stores={"0": 7}, food=0, scrap=0, cell=b.seat["id"], owner=a.wid)
+    kept = have(a)
+    w.absorb(dict(p, arms=0, goods=None, mounted=False), w.place(a.seat["id"]))
+    assert have(a) == {"0": kept["0"] + 7}
+    dug, glass = 0, db.execute("SELECT cell FROM ruin").fetchall()
+    c = min(glass, key=lambda r: g.days(r["cell"], a.seat["id"]))["cell"]
+    db.execute("UPDATE party SET stores='{}'")
+    band = w.launch(a.wid, "band", a.seat["id"], c, men=60, carts=20, arms=0, food=6000.0, plan=[[R.GO, c, 0], [R.DIG, 0, 8], [R.RETURN, 0, 0]], belief=a.seat["id"])
+    db.execute("UPDATE party SET cell=%s, path=%s, step=0 WHERE id=%s", (c, [c], band["id"]))
+    for _ in range(12):
+        turn(db, a)
+        r = db.execute("SELECT stores FROM party WHERE id=%s", (band["id"],)).fetchone()
+        dug = max(dug, (r and r["stores"].get("0", 0)) or 0)
+    assert dug > 50, a.texts[-4:]
+
+
+def test_two_makes_on_one_slip(db):
+    p = Player(db, "MIX", "PRAGUE")
+    b = bytes([W.VERSION, 9, 0, 1, 0, 0, 0, 1, 1]) + W.u16(p.seat["h"]) + bytes([5, 1, 20, 0, 21, 3, 0, 31, 90, 0, 22, 2, 0, 7, 9, 0, 0, 1, 2, 1, 0, 3, 0])
+    (o,), = W.unpack_orders(b)[2:]
+    assert o["men"] == 20 and o["iron"] == {"1": [3, 90], "2": [2, 0], "0": [0, 9]}
+    gear, _ = World(db).issue(dict(gear={"1": [5, 500], "2": [1, 10]}, id=p.seat["id"], name="X"), o, 20, 0)
+    assert gear == {"1": [3, 99], "2": [1, 0]}
+
+
+def test_an_old_game_is_sent_the_new_one(db, tmp_path):
+    from logistica import manual, players
+    build, name, program = disks.game()
+    p = Player(db, "OLD", "PRAGUE")
+    w = lambda: World(db).warlord(p.wid)
+    files = lambda: list(d64.D64(disks.make(db, w(), *disks.due(db, w()))).files())
+    p.order(dict(op=W.SPREAD)); turn(db, p)
+    assert w()["client"] == build and files() == ["INBOX"]      # he has it
+    send = lambda b: p.mail("", order_disk(cipher.seal(p.key, cipher.ORDERS, p.wid, b)))
+    send(W.pack_orders(2, [dict(op=W.SPREAD)], p.book, build - 1))
+    assert w()["client"] == build - 1 and files() == ["INBOX", "UPDATE 1", "UPDATE 2"]
+    db.execute("UPDATE warlord SET client=%s", (build + 1,))
+    assert files() == ["INBOX"]                                 # never backwards
+    db.execute("UPDATE warlord SET client=%s", (build - 1,))
+    # what the C64 does with them
+    d = d64.D64(disks.make(db, w(), *disks.due(db, w())))
+    got = b""
+    for n in (1, 2):
+        raw = d.read(f"UPDATE {n}")
+        b = cipher.signed(p.key, raw)
+        assert len(raw) <= R.UPDATE_ROOM and b[0] == 1 and int.from_bytes(b[1:3], "little") == build and tuple(b[3:5]) == (n, 2)
+        assert b[6:6 + b[5]].decode() == name
+        got += b[6 + b[5]:]
+        with pytest.raises(cipher.Garbled):
+            cipher.signed(p.key, raw[:900] + bytes([raw[900] ^ 1]) + raw[901:])
+        with pytest.raises(cipher.Garbled):
+            cipher.signed(bytes(16), raw)
+    assert got == program
+    # orders from a game so old that nothing but its build can be read
+    db.execute("DELETE FROM outbox")
+    ancient = bytes([W.VERSION - 1]) + W.u16(1) + b"\xff" * 40
+    assert "old game" in send(ancient)
+    r = db.execute("SELECT * FROM outbox").fetchone()
+    assert w()["client"] == 1 and "UPDATE 1" in d64.D64(mail.attachments(db, r["disk"])[0][1]).files()
+    db.execute("UPDATE warlord SET client=%s", (build,))
+    (tmp_path / "order-old.d64").write_bytes(order_disk(cipher.seal(p.key, cipher.ORDERS, p.wid, ancient)))
+    assert "old one" in str(manual.check(db, tmp_path)[1][0][1])
+    manual.run(db, tmp_path)
+    assert w()["client"] == 1
+
+
+def test_raiders_take_simple_goods_too(db, monkeypatch):
+    monkeypatch.setattr(R, "EXTRAS", [dict(name="medicine", weight=.2, start=5)])
+    a, b = two_neighbours(db, monkeypatch)
+    db.execute("""UPDATE place SET stores='{"0":100}', pop=60, arms=0, walls=0, guard=0, gear='{}' WHERE id=%s""", (b.seat["id"],))
+    db.execute("""UPDATE place SET stores='{}', arms=500 WHERE id=%s""", (a.seat["id"],))
+    a.order(slip(a, ("GO", b.seat["id"]), "RAID", "RETURN", men=300, arms=300, carts=30, cargo=1200))
+    turn(db, a, b, days=55)
+    have = lambda p: db.execute("SELECT stores FROM place WHERE id=%s", (p.seat["id"],)).fetchone()["stores"]
+    assert have(b) == {"0": 50} and have(a) == {"0": 50}, a.texts
+    assert any("50 medicine" in t for t in a.texts), a.texts
+
+
+def test_a_real_c64_gets_plain_files(db, tmp_path):
+    from logistica import manual, players
+    w = players.add(db, "STEEL", "steel@example.org", "PRAGUE", files=True)
+    assert not db.execute("SELECT 1 FROM outbox").fetchone()    # his floppy is made by hand
+    image = d64.D64(disks.make(db, w, *disks.due(db, w)))
+    assert image.read("POST FINEM") and image.read("INBOX")
+    me = lambda: players.get(db, "STEEL")
+
+    def post_of_the_day():
+        game = World(db)
+        game.turn()
+        mail.send_satchels(db, game, me())
+        rows = db.execute("DELETE FROM outbox WHERE to_addr='steel@example.org' RETURNING *").fetchall()
+        (m,) = mail.letters(db, rows)
+        return {a.get_filename(): a.get_payload(decode=True) for a in m.iter_attachments()}
+    got = post_of_the_day()
+    assert list(got) == ["INBOX", "UPDATE 1", "UPDATE 2"] and set(got["INBOX"]) <= {13, *range(0x20, 0x5B)}
+    kinds = [e[0] for e in cipher.dearmour(disks.from_petscii(got["INBOX"]))]
+    assert kinds[0] == cipher.RULEBOOK and cipher.REPORT in kinds
+
+    def send(seq, how):
+        env = cipher.seal(bytes(w["key"]), cipher.ORDERS, w["id"], W.pack_orders(seq, [dict(op=W.SPREAD)], 1, disks.game()[0]))
+        m = EmailMessage()
+        m["From"], m["Message-ID"] = "steel@example.org", f"<{seq}@x>"
+        m.set_content("my turn")
+        raw = cipher.armour(env, "\r").encode()
+        m.add_attachment(order_disk(env) if how == "disk" else raw, maintype="application", subtype="x-c64", filename="A.D64" if how == "disk" else "OUTBOX")
+        return mail.receive(db, m.as_bytes())
+    assert "orders 1: 1" in send(1, "disk") and list(post_of_the_day()) == ["report-steel.d64"]     # we answer as he writes
+    assert "orders 2: 1" in send(2, "file") and list(post_of_the_day()) == ["INBOX"]
+    # by hand: a folder for him, and a bare OUTBOX back
+    manual.write_reports(db, tmp_path)
+    assert [f.name for f in (tmp_path / "report-steel").iterdir()] == ["INBOX"]
+    env = cipher.seal(bytes(w["key"]), cipher.ORDERS, w["id"], W.pack_orders(3, [dict(op=W.SPREAD)], 1, 1))
+    (tmp_path / "order-steel.seq").write_bytes(cipher.armour(env, "\r").encode())
+    manual.run(db, tmp_path)
+    assert me()["last_seq"] == 3 and me()["files"]
+    manual.write_reports(db, tmp_path)
+    assert len(list((tmp_path / "report-steel").iterdir())) == 3 and not list(tmp_path.glob("report-*.d64"))

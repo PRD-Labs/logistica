@@ -21,6 +21,9 @@ CREATE TABLE warlord (
   rally int,                             -- where he said he could be found
   confirmed boolean NOT NULL DEFAULT false, alive boolean NOT NULL DEFAULT true,
   renown int NOT NULL DEFAULT 0, last_seq int NOT NULL DEFAULT 0, serial int NOT NULL DEFAULT 0,
+  files boolean NOT NULL DEFAULT false,  -- a real C64: send him plain files, not .d64 images
+  client int,                            -- the build of the game his C64 last said it runs; null: not a word yet
+  book int NOT NULL DEFAULT 0,           -- the rulebook his C64 last said it had
   amb_kind smallint NOT NULL DEFAULT 0, amb_n int NOT NULL DEFAULT 0,
   amb_cell int, amb_prize int NOT NULL DEFAULT 0, amb_day int NOT NULL DEFAULT 0);
 CREATE UNIQUE INDEX one_living_warlord_per_address ON warlord (lower(email)) WHERE alive;
@@ -34,6 +37,7 @@ CREATE TABLE place (
   work_farm int NOT NULL DEFAULT 8, work_scav int NOT NULL DEFAULT 1,
   work_craft int NOT NULL DEFAULT 0, work_build int NOT NULL DEFAULT 1,
   gear jsonb NOT NULL DEFAULT '{}',      -- {make: [guns, rounds]}
+  stores jsonb NOT NULL DEFAULT '{}',    -- {number in rules.EXTRAS: how many}
   per100 real NOT NULL DEFAULT 0, make int NOT NULL DEFAULT 1,
   belief int,                            -- where the steward THINKS the warlord is
   last_word int NOT NULL DEFAULT 0, hungry int NOT NULL DEFAULT 0,
@@ -53,7 +57,7 @@ CREATE TABLE party (                     -- everyone on the road
   plan jsonb NOT NULL DEFAULT '[]', pc int NOT NULL DEFAULT 0,   -- the order slip, and how far down it they are
   men int NOT NULL, arms int NOT NULL DEFAULT 0, carts int NOT NULL DEFAULT 0,
   food double precision NOT NULL DEFAULT 0, scrap double precision NOT NULL DEFAULT 0, mounted boolean NOT NULL DEFAULT false,
-  gear jsonb NOT NULL DEFAULT '{}',
+  gear jsonb NOT NULL DEFAULT '{}', stores jsonb NOT NULL DEFAULT '{}',
   pack int NOT NULL DEFAULT 2,           -- days of food each back is told to carry
   boat int NOT NULL DEFAULT 0, ship int, -- 0 on foot, 1 may raft, 2 has a ship
   belief int, hops int NOT NULL DEFAULT 0,

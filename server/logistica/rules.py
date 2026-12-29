@@ -78,6 +78,20 @@ LETTER = 160                    # letters are short: paper is Old World too
 FOOD, SCRAP, ARMS, GUNS, ROUNDS = range(1, 6)
 GOODS = ["", "rations", "scrap", "arms", "guns", "rounds"]
 GOODS_WEIGHT = [0, 1, 1, 1, 4, 1 / 50]     # in rations; the last two match GUN_WEIGHT and ROUNDS_PER_RATION
+
+# Resources that need no rules of their own: they lie in towns, are carried,
+# dug up, looted, delivered and traded. Add one here and nothing else changes:
+# the C64 learns of it from the rulebook. At most ten.
+#   name    one word, 9 letters at most
+#   weight  in rations. A cart holds 40
+#   start   how many a town begins with for every 100 people
+#   dig     how many a digger turns up in a day on glass
+# e.g. dict(name="medicine", weight=.2, start=5, dig=.05)
+EXTRAS = []
+BOOK_ROOM = 2900                # bytes a C64 keeps for the rulebook
+UPDATE_ROOM = 16400             # one part of a game update. Never raise it: old games have no more room
+SEAT_ROOM = 500                 # and for the books of the seat
+
 KEEP_DAYS = 15                  # a steward never trades away his last fortnight of food
 GIVE_UP = 3                     # caravans lost in a row before a steward stops sending them
 
@@ -87,3 +101,11 @@ AMBITIONS = {BREAD: "BREAD", CROWN: "CROWN", ROAD: "THE LONG ROAD", THRONE: "THR
 PLAYTEST_APART = (3, 6)          # marches between neighbouring warlords while the playtest setting is on
 
 START = dict(pop=420, food=9000, scrap=140, arms=60, horses=8, walls=1)
+
+
+def goods_name(kind):
+    return GOODS[kind] if kind <= ROUNDS else EXTRAS[kind - ROUNDS - 1]["name"]
+
+
+def goods_weight(kind):
+    return GOODS_WEIGHT[kind] if kind <= ROUNDS else EXTRAS[kind - ROUNDS - 1]["weight"]

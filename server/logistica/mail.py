@@ -83,12 +83,14 @@ def post(db, to, subject, body, disk=None):
     db.execute("INSERT INTO outbox (to_addr, subject, body, disk) VALUES (%s,%s,%s,%s)", (to, subject, body, json.dumps(disk) if disk else None))
 
 
-def attachment(db, disk):
-    """(file name, bytes)"""
+def attachments(db, disk):
+    """[(file name, bytes)]: one image, or for a real C64 the files themselves."""
     wid, first, last, starter = disk
     w = db.execute("SELECT * FROM warlord WHERE id=%s", (wid,)).fetchone()
     name = re.sub(r"[^a-z0-9]+", "-", w["name"].lower()).strip("-")
-    return f"{'logistica' if starter else 'report'}-{name}.d64", disks.make(db, w, first, last, starter)
+    if w["files"] and not starter:
+        return disks.files(db, w, first, last)
+    return [(f"{'logistica' if starter else 'report'}-{name}.d64", disks.make(db, w, first, last, starter))]
 
 
 def flush(db, url):
@@ -107,8 +109,8 @@ def letters(db, rows):
         m["Auto-Submitted"] = "auto-generated"
         m.set_content(r["body"])
         if r["disk"]:
-            name, data = attachment(db, r["disk"])
-            m.add_attachment(data, maintype="application", subtype="octet-stream", filename=name)
+            for name, data in attachments(db, r["disk"]):
+                m.add_attachment(data, maintype="application", subtype="octet-stream", filename=name)
         yield m
 
 
@@ -144,9 +146,11 @@ def _handle(db, msg):
     for a in msg.iter_attachments():
         data = a.get_payload(decode=True) or b""
         if disks.looks_like(a.get_filename(), data):
-            return _disk(db, addr, data)
-        if a.get_content_maintype() == "text" or a.get_content_type() == "application/octet-stream":
-            text += "\n" + disks.from_petscii(data)            # the bare OUTBOX file will do
+            return _disk(db, addr, data, False)
+        if disks.is_outbox(data):                              # the bare OUTBOX will do, whatever his machine calls it
+            return _disk(db, addr, data, True)
+        if a.get_content_maintype() == "text":
+            text += "\n" + disks.from_petscii(data)
     if "+++" in text and "LOGISTICA" in text.upper():
         return _coded(db, addr, text)
     return _join(db, addr, str(msg.get("Subject", "")) + "\n" + text)
@@ -159,9 +163,10 @@ def _complain(db, addr, why, then="Nothing in it was carried out."):
     return f"refused: {why}"
 
 
-def _disk(db, addr, data):
+def _disk(db, addr, data, files):
+    """files: he sent the file and not a disk, so that is how we shall write to him."""
     try:
-        out = _coded(db, addr, disks.outbox(data))
+        out = _coded(db, addr, disks.outbox(data), files)
     except cipher.Garbled as e:
         return _complain(db, addr, str(e))
     if out.endswith("(already had it)"):
@@ -170,7 +175,7 @@ def _disk(db, addr, data):
     return out
 
 
-def _coded(db, addr, text):
+def _coded(db, addr, text, files=None):
     def complain(why):
         return _complain(db, addr, why)
     try:
@@ -186,14 +191,21 @@ def _coded(db, addr, text):
                 continue                                  # a quoted report of ours
             if not w:
                 return complain(f"there is no warlord {wid}")
-            seq, orders = W.unpack_orders(cipher.unseal(bytes(w["key"]), env))
+            plain = cipher.unseal(bytes(w["key"]), env)
+            db.execute("UPDATE warlord SET client=%s, files=coalesce(%s, files) WHERE id=%s", (W.client(plain), files, wid))
+            seq, edition, orders = W.unpack_orders(plain)
+        except W.Outdated as e:                           # nothing he writes will do until he has the new game
+            span = disks.due(db, w)
+            if span and w["email"]:
+                post(db, w["email"], "You need the new game", f"The clerk could not read what you sent: {e}.\n", (wid, *span[:2], False))
+            return f"refused: warlord {wid} has an old game"
         except (cipher.Garbled, W.BadOrder) as e:
             return complain(str(e))
         new = db.execute("INSERT INTO orders (warlord, seq, body) VALUES (%s,%s,%s) ON CONFLICT DO NOTHING RETURNING id",
                          (wid, seq, json.dumps(orders))).fetchone()
         if new:
-            db.execute("UPDATE warlord SET confirmed=true, last_seq=greatest(last_seq,%s), "
-                       "last_order_day=(SELECT v::int FROM meta WHERE k='day') WHERE id=%s", (seq, wid))
+            db.execute("UPDATE warlord SET confirmed=true, book=%s, last_seq=greatest(last_seq,%s), "
+                       "last_order_day=(SELECT v::int FROM meta WHERE k='day') WHERE id=%s", (edition, seq, wid))
         done.append(f"warlord {wid} orders {seq}: {len(orders)}" + ("" if new else " (already had it)"))
     return "; ".join(done) or "ignored: nothing in it for us"
 
@@ -236,6 +248,12 @@ WAIT = """
 
 Until your first orders arrive here you will hear nothing more from us. If you
 did not ask for this, ignore it."""
+FILES = """Day {day}. Your reports are in the attached file, INBOX.
+
+Save it on a disk your C64 can read. Your own will do. In the game, press F.
+If there are files called UPDATE as well, save them on the same disk: they are
+a newer game, and yours will offer to install it.
+"""
 REPORTS = """Day {day}. Your reports are on the attached disk.
 
 Run the game from your own disk, press F, and put this one in when it asks.
@@ -259,6 +277,7 @@ def send_satchels(db, world, w):
         return
     first, last, starter = disks.due(db, w)
     if starter:
-        commission(db, world, w)
+        if not w["files"]:                                # else somebody is making him a real disk
+            commission(db, world, w)
     else:
-        post(db, w["email"], f"Reports, day {world.day}", REPORTS.format(day=world.day), (w["id"], first, last, False))
+        post(db, w["email"], f"Reports, day {world.day}", (FILES if w["files"] else REPORTS).format(day=world.day), (w["id"], first, last, False))

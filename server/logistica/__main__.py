@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """python -m logistica COMMAND
 
-  newworld [--seed N] [--playtest [TOWN]]
+  newworld [--wipe] [--seed N] [--playtest [TOWN]]     --wipe ends the old war for good
                         make the world in an empty database
   playtest on [TOWN]    from now on, seat every new player a few days' walk from
                         the others (the first one near TOWN)
@@ -20,8 +20,12 @@
                         Stops if a disk cannot be read, unless --force
   manual reports DIR    write the report disks again; no time passes
 
-  player add NAME [--email ADDR] [--near TOWN] [--disk NEW.d64]
-                        register somebody. His first disk has the game on it
+  player add NAME [--email ADDR] [--near TOWN] [--disk NEW.d64] [--real]
+                        register somebody. His first disk has the game on it.
+                        --real: he has a real C64. Make him a floppy of NEW.d64;
+                        his turns are then emailed as plain files, not images
+  player send WHO files|disks
+                        how his turns go out. It also follows how he last wrote
   player list
   player show WHO       WHO is a number or a name
   player codebook WHO   print his codebook again
@@ -127,13 +131,17 @@ def player(db, o):
     if o.act == "add":
         if o.disk and os.path.exists(o.disk):
             raise players.No(f"{o.disk} exists; not writing over it")
-        w = players.add(db, o.name, o.email, o.near)
+        if o.real and not o.disk:
+            raise players.No("--real needs --disk NEW.d64: that is the image to make his floppy from")
+        w = players.add(db, o.name, o.email, o.near, o.real)
         print(f"{w['name']} is warlord {w['id']}, at {World(db).name(w['seat'])}")
         print("codebook", players.codebook(w))
         if o.disk:
             players.write(o.disk, disks.make(db, w, *disks.due(db, w)))
             print("his first disk:", o.disk)
-        if o.email:
+        if o.real:
+            print("copy it to a real floppy for him. It is not emailed; his turns will be, as plain files")
+        elif o.email:
             print("his first disk goes out with the next mail or turn")
         return
     w = players.get(db, o.who)
@@ -142,12 +150,15 @@ def player(db, o):
                        "parties, (SELECT count(*) FROM payload WHERE warlord=%(i)s) payloads", dict(i=w["id"])).fetchone()
         print(f"{w['name']}, warlord {w['id']}{'' if w['alive'] else ', dead'}\nemail     {w['email'] or 'none'}\n"
               f"seat      {World(db).name(w['seat'])}{' (he is on the road)' if w['party'] else ''}\njoined    day {w['joined']}\n"
-              f"orders    last on day {w['last_order_day']}, number {w['last_seq']}\npayloads  {n['payloads']}\n"
+              f"sent      {'plain files' if w['files'] else '.d64 disks'}, build {w['client'] or 'unknown'}\norders    last on day {w['last_order_day']}, number {w['last_seq']}\npayloads  {n['payloads']}\n"
               f"holds     {n['places']} places, {n['parties']} parties out\nrenown    {w['renown']}")
     elif o.act == "codebook":
         print(players.codebook(w))
     elif o.act == "rekey":
         print("codebook", players.codebook(players.rekey(db, w)))
+    elif o.act == "send":
+        db.execute("UPDATE warlord SET files=%s WHERE id=%s", (o.how == "files", w["id"]))
+        print(f"{w['name']} gets {'plain files' if o.how == 'files' else '.d64 disks'}")
     elif o.act == "email":
         players.set_email(db, w, o.address)
         print(f"{w['name']} is now at {o.address}")
@@ -164,14 +175,14 @@ def player(db, o):
         elif not w["email"]:
             raise players.No(f"{w['name']} has no email")
         else:
-            mail.post(db, w["email"], "Your disk", mail.FIRST_DISK if span[2] else mail.REPORTS.format(day=World(db).day), (w["id"], *span))
+            mail.post(db, w["email"], "Your disk", mail.FIRST_DISK if span[2] else (mail.FILES if w["files"] else mail.REPORTS).format(day=World(db).day), (w["id"], *span))
             print("it goes out with the next mail or turn")
 
 
 def main():
     ap = argparse.ArgumentParser(prog="logistica", description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True, metavar="COMMAND")
-    a = sub.add_parser("newworld"); a.add_argument("--seed", type=int)
+    a = sub.add_parser("newworld"); a.add_argument("--seed", type=int); a.add_argument("--wipe", action="store_true")
     a.add_argument("--playtest", nargs="?", const="", metavar="TOWN")
     a = sub.add_parser("playtest"); a.add_argument("state", choices=["on", "off"]); a.add_argument("town", nargs="?", default="")
     sub.add_parser("mail")
@@ -182,10 +193,11 @@ def main():
         a = act.add_parser(name); a.add_argument("dir")
     a = act.choices["run"]; a.add_argument("--days", type=int, default=1); a.add_argument("--force", action="store_true")
     act = sub.add_parser("player").add_subparsers(dest="act", required=True, metavar="ACTION")
-    a = act.add_parser("add"); a.add_argument("name"); a.add_argument("--email"); a.add_argument("--near"); a.add_argument("--disk")
+    a = act.add_parser("add"); a.add_argument("name"); a.add_argument("--email"); a.add_argument("--near"); a.add_argument("--disk"); a.add_argument("--real", action="store_true")
     act.add_parser("list")
     for name in ("show", "codebook", "rekey"):
         act.add_parser(name).add_argument("who")
+    a = act.add_parser("send"); a.add_argument("who"); a.add_argument("how", choices=["files", "disks"])
     a = act.add_parser("email"); a.add_argument("who"); a.add_argument("address")
     a = act.add_parser("remove"); a.add_argument("who"); a.add_argument("--yes", action="store_true")
     a = act.add_parser("disk"); a.add_argument("who"); a.add_argument("--all", action="store_true")
@@ -200,7 +212,7 @@ def main():
         db.execute("SELECT pg_advisory_lock(1946)")
         db.commit()
     if o.cmd == "newworld":
-        print("the world is made; seed", create_world(db, o.seed))
+        print("the world is made; seed", create_world(db, o.seed, o.wipe))
         if o.playtest is not None:
             set_playtest(db, o.playtest)
     elif o.cmd == "playtest":

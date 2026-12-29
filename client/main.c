@@ -5,6 +5,11 @@
  * Writes orders, reads reports, knows nothing. There is no map in here and
  * no position is ever sent to it: a place is a name and a private number.
  * Paper and a pencil are part of the game.
+ *
+ * It does not know the rules either. Resources, order words, jobs, ambitions,
+ * kinds of place and the help pages come in the server's rulebook, on the disk
+ * with the reports (server/logistica/book.py). What the seat has in store
+ * arrives ready to be shown. Do not teach this program what anything means.
  */
 #include "ascii.h"
 #include <cbm.h>
@@ -38,39 +43,48 @@ enum { BLACK, WHITE, RED, CYAN, PURPLE, GREEN, BLUE, YELLOW, ORANGE, BROWN, PINK
 #define K_UP 145
 #define K_BACK 95          /* left arrow */
 
-enum { OP_SEND = 1, OP_WORK, OP_RECALL, OP_AMBITION, OP_SPREAD, OP_DEAL };
-enum { GO = 1, HEAD, WAIT, DROP, TALK, STORM, RAID, HOLD, DIG, SETTLE, RETURN, BOARD, ARM, OFFER, FOR };
-#define LETTER 160
-#define F_HORSE 1
-#define F_BOAT 2
-#define F_RIDER 4
-#define F_SHIP 8
-#define F_LEAD 16
-#define NMAKE 6
+enum { SEND = 1, BAND, COMMAND };                                   /* shapes of a slip */
+enum { NONE, WHERE, WAY, DAYS, MAYBE, NUMBER, GOOD, NAME, SHARES = 9 };     /* kinds of argument */
+#define S_FIRST 1                           /* flags of a step; bits 3-7: the one before */
+#define S_LAST 2
+#define I_COUNTED 1                         /* of an item */
+#define I_TRADED 2
+#define I_ALONE 4
+#define I_ANYORDER 8
+#define I_TAKEN 16
+#define P_TENFOLD 1                         /* of a kind of place */
+#define P_STORE 2
+#define P_DOUBT 4
 enum { M_GONE, M_OWN, M_FREE, M_RIVAL, M_DEPOT, M_BAND, M_COURIER, M_RUIN };
 
 /* ---- what is saved to disk: file CAMPAIGN ---------------------------- */
 typedef struct { u8 kind, num; u16 h, day, a, b; char name[15]; } Mark;
-#define MAXMARK 160
-#define JSIZE 6000
+#define MAXMARK 150
+#define JSIZE 5400
 #define QSIZE 900
-static struct {
+struct Campaign {
     char magic[4];
     u8 key[16];                 /* offset 4; first two bytes are the warlord number */
     u16 serial;                 /* offset 20 */
     u16 seq;                    /* offset 22 */
-    u16 day, ack, seat, pop, food10, scrap, arms, horses, guard;
-    u8 walls, work[4], ships; u16 guns[NMAKE + 1], rounds[NMAKE + 1];
-    u16 renown; u8 rank, of, amb; u16 amb_n, amb_now;
+    u16 day, ack, seat;
+    u16 booknum, booklen, books;            /* which rulebook, and how long things are */
     u8 nmark, nq; u16 qlen, jlen, unread;
+    u8 book[BOOK_ROOM];                     /* the rulebook, as it came */
+    u8 seatbook[SEAT_ROOM];                 /* what the seat has, as it came */
     Mark mark[MAXMARK];
     u8 q[QSIZE];                /* sealed when full or when told: [len][order]... */
     u8 j[JSIZE];                /* reports: [day lo][day hi][squeezed text][0]... */
-} C;
+};
+/* One block of memory, so that an update can use all of it: see update() */
+static struct { struct Campaign c; u8 e[BOOK_ROOM + 31]; } A;
+#define C A.c
+#define env A.e                             /* the message being read or written */
+typedef char a_part_fits[(sizeof(A) >= UPDATE_ROOM) * 2 - 1];
 
 static u8 dev = 8;
-static u8 env[2200];
 static u16 envlen;
+static u8 me[2];                            /* our number, for when C is not there */
 static u8 rkmac[108], rkenc[108];
 static char line[42];
 static u16 phr[128];
@@ -79,8 +93,6 @@ static u8 printing;
 
 static const char alpha[] = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 static const char *const dirs[] = { "north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west" };
-static const char *const verbs[] = { "", "go to ", "head ", "wait", "drop ", "talk", "storm", "raid", "hold", "dig", "settle", "return", "board the ship", "hand over the guns", "offer ", "for " };
-static const char *const goods[] = { "", "food", "scrap", "arms", "guns", "rounds" };
 
 /* ---- screen ----------------------------------------------------------- */
 static u8 __fastcall__ code(u8 c)
@@ -100,6 +112,12 @@ static void num(u8 x, u8 y, u16 n, u8 col)
 {
     static char b[7];
     utoa(n, b, 10); at(x, y, b, col);
+}
+static void atn(u8 x, u8 y, const char *s, u8 n, u8 col)     /* at, for a string with a length */
+{
+    static char b[40];
+    if (n > 39) n = 39;
+    memcpy(b, s, n); b[n] = 0; at(x, y, b, col);
 }
 static void wipe(u8 from, u8 to)
 {
@@ -181,6 +199,7 @@ static void __fastcall__ out(u8 c)
 {
     if (c == ' ') flushword();
     else if (c == 10) { flushword(); newline(); }
+    else if (c == 1) { flushword(); ink = ink == HOT ? INK : HOT; }
     else { word[wl++] = c; if (wl == 38) flushword(); }
 }
 static void outs(const char *s) { while (*s) out(*s++); }
@@ -213,6 +232,7 @@ static void schedule(const u8 *k, u8 *rk)
 static void makekeys(void)
 {
     static u8 d[32], i;
+    me[0] = C.key[0]; me[1] = C.key[1];
     schedule(C.key, rkmac);
     for (i = 0; i < 4; ++i) {
         memset(sy, 0, 4); memset(sx, 0, 4); sy[0] = i;
@@ -228,14 +248,15 @@ static void mix(const u8 *p, u16 left)
 }
 /* env: kind, warlord(2), tag(8), text. Leaves the tag in t. */
 static u8 t[8];
+static u8 *msg;
 static void mactag(void)
 {
     static u16 i, n;
     n = envlen - 11;
     memset(sy, 0, 4); memset(sx, 0, 4);
-    sy[0] = env[0]; sy[1] = env[1]; sy[2] = env[2]; sy[3] = n; sx[0] = n >> 8;
+    sy[0] = msg[0]; sy[1] = msg[1]; sy[2] = msg[2]; sy[3] = n; sx[0] = n >> 8;
     speck(rkmac);
-    for (i = 0; i < n; i += 8) { mix(env + 11 + i, n - i); speck(rkmac); }
+    for (i = 0; i < n; i += 8) { mix(msg + 11 + i, n - i); speck(rkmac); }
     memcpy(t, sy, 4); memcpy(t + 4, sx, 4);
 }
 static void ctr(void)
@@ -287,7 +308,7 @@ static u8 codeline(void)
     ++lineno;
     for (i = 0; i < n; ++i) {
         bits = (bits << 5) | w[i]; nbits += 5;
-        if (nbits >= 8) { nbits -= 8; if (envlen < sizeof env) env[envlen++] = bits >> nbits; bits &= (1 << nbits) - 1; }
+        if (nbits >= 8) { nbits -= 8; if (envlen < sizeof env - 1) env[envlen++] = bits >> nbits; bits &= (1 << nbits) - 1; }
     }
     return 1;
 }
@@ -316,35 +337,44 @@ static u8 create(const char *name)          /* open name for writing on 2 */
     cbm_open(2, dev, 2, b);
     return dos("");
 }
+/* A mail program on the C64 may have saved a file from the server as SEQ, PRG
+ * or USR. It is the same inside. */
 static u8 opened(const char *name)
 {
-    static char b[24];
-    strcpy(b, "0:"); strcat(b, name); strcat(b, ",S,R");
-    cbm_open(2, dev, 2, b);
-    if (dos("")) { cbm_close(2); return 0; }
-    return 1;
+    static char b[24]; static u8 i;
+    for (i = 0; i < 3; ++i) {
+        strcpy(b, "0:"); strcat(b, name); strcat(b, ",S,R");
+        b[strlen(b) - 3] = "SPU"[i];
+        cbm_open(2, dev, 2, b);
+        if (!dos("")) return 1;
+        cbm_close(2);
+        if (dosmsg[0] != '6' || dosmsg[1] != '4') break;       /* 64: file type mismatch */
+    }
+    return 0;
 }
 /* Report disks come and go; the campaign lives on the player's own. Do not
  * write until that one is in the drive. */
 static u8 settled;                          /* is there a CAMPAIGN somewhere yet? */
-static u8 mine(void)
+static u8 ours(void)                        /* is our campaign on the disk in the drive? */
 {
     static u8 b[22]; static int n;
+    if (!opened("CAMPAIGN") && !opened("CAMPAIGN.NEW")) return 0;
+    n = cbm_read(2, b, 22); cbm_close(2);
+    return n == 22 && b[4] == me[0] && b[5] == me[1];
+}
+static u8 mine(u8 only)                     /* only: no other disk will do */
+{
     for (;;) {
         dos("I0");                          /* look again: it may be a different disk */
-        if (!settled) return 1;
-        if (opened("CAMPAIGN") || opened("CAMPAIGN.NEW")) {
-            n = cbm_read(2, b, 22); cbm_close(2);
-            if (n == 22 && b[4] == C.key[0] && b[5] == C.key[1]) return 1;
-        }
-        moan("Put your OWN disk in. RETURN, or N new");
-        if (key() == 'N') return 1;         /* carry on from this disk instead */
+        if ((!settled && !only) || ours()) return 1;
+        moan(only ? "Put your OWN disk in. Press a key." : "Put your OWN disk in. RETURN, or N new");
+        if (key() == 'N' && !only) return 1;        /* carry on from this disk instead */
     }
 }
 static u8 save(void)
 {
     static u8 e;
-    mine();
+    mine(0);
     say("Writing CAMPAIGN...");
     /* write the new one first, so a pulled plug never costs you the war */
     e = create("CAMPAIGN.NEW");
@@ -368,7 +398,7 @@ static u8 load(void)
     p = (u8 *)&C;
     while ((n = cbm_read(2, p, 254)) > 0) p += n;
     cbm_close(2);
-    if (memcmp(C.magic, "LU3", 4)) { memset(&C, 0, sizeof C); return 0; }
+    if (memcmp(C.magic, "LU4", 4)) { memset(&C, 0, sizeof C); return 0; }
     makekeys();
     settled = 1;
     return 1;
@@ -431,54 +461,84 @@ static void journal(const u8 *s, u16 n)     /* n includes the closing zero */
     memcpy(C.j + C.jlen + 2, s, n);
     C.jlen += n + 2;
 }
-enum { R_OK, R_BAD, R_OLD, R_NOTOURS, R_GAP };
+/* ---- the rulebook ------------------------------------------------------------ */
+typedef struct { u8 tag, code, kind, flags, next, len; char word[1]; } Rec;     /* then: length, how it reads */
+#define SHOW(r) ((u8 *)(r)->word + (r)->len)
+static const Rec *find(u8 tag, const Rec *r)        /* the next one after r; 0: from the start */
+{
+    static const u8 *p;
+    if (r) { p = SHOW(r); p += *p + 1; } else p = C.book;
+    while (p < C.book + C.booklen) {
+        r = (const Rec *)p;
+        if (r->tag == tag) return r;
+        p = SHOW(r); p += *p + 1;
+    }
+    return 0;
+}
+static const Rec *coded(u8 tag, u8 c)
+{
+    static const Rec *r;
+    for (r = find(tag, 0); r; r = find(tag, r)) if (r->code == c) return r;
+    return 0;
+}
+
+enum { R_OK, R_BAD, R_OLD, R_NOTOURS, R_GAP, R_RULES, R_NEWER };
 static u8 satchel(void)                     /* a whole message is in env */
 {
-    static u16 ser; static u8 n, i, gap; static Mark k, *m;
-    if (envlen < 40 || env[0] != 2) return R_NOTOURS;
+    static u16 v; static u8 i, gap, tag; static Mark k; static u8 *end, *p;
+    if (envlen < 20 || env[0] < 2 || env[0] > 3) return R_NOTOURS;
     if (env[1] != C.key[0] || env[2] != C.key[1]) return R_NOTOURS;
     ctr(); mactag();
     if (memcmp(t, env + 3, 8)) return R_BAD;
-    env[envlen] = 0;
-    if (env[11] != 2) return R_BAD;
+    end = env + envlen;
+    *end = 0;
+    if (env[11] != VERSION) return R_NEWER;
     rp = env + 12;
-    ser = g16();
-    if (ser <= C.serial) return R_OLD;
-    gap = C.serial && ser != C.serial + 1;
-    C.serial = ser;
+    v = g16();
+    if (env[0] == 3) {                      /* a rulebook */
+        if (v == C.booknum) return R_OLD;
+        if (end - rp > BOOK_ROOM) return R_NEWER;
+        C.booknum = v; C.booklen = end - rp;
+        memcpy(C.book, rp, C.booklen);
+        return R_RULES;
+    }
+    if (v <= C.serial) return R_OLD;
+    gap = C.serial && v != C.serial + 1;
+    C.serial = v;
     C.day = g16(); C.ack = g16();
     if (C.ack > C.seq) C.seq = C.ack;      /* a new disk for an old war: carry on numbering */
-    C.seat = g16(); C.pop = g16(); C.food10 = g16();
-    C.scrap = g16(); C.arms = g16(); C.horses = g16(); C.guard = g16(); C.walls = g8();
-    for (i = 0; i < 4; ++i) C.work[i] = g8();
-    C.ships = g8(); memset(C.guns, 0, sizeof C.guns + sizeof C.rounds);
-    for (n = g8(); n; --n) { i = g8(); if (i > NMAKE) i = 0; C.guns[i] = g16(); C.rounds[i] = g16(); }
-    C.renown = g16(); C.rank = g8(); C.of = g8(); C.amb = g8(); C.amb_n = g16(); C.amb_now = g16();
+    C.seat = g16(); g16();
     if (C.unread == 0xFFFF) C.unread = C.jlen;
-    for (n = g8(); n; --n) {
-        k.kind = g8(); k.num = g8(); k.h = g16(); k.day = g16(); k.a = g16(); k.b = g16();
-        i = g8(); memcpy(k.name, rp, i); k.name[i] = 0; rp += i;
-        learn(&k);
-    }
-    if ((m = byh(C.seat)) != 0) { m->a = C.pop; m->b = C.food10; m->day = C.day; }   /* you live there */
-    for (n = g8(); n; --n) {
-        ser = strlen((char *)rp) + 1;
-        journal(rp, ser);
-        rp += ser;
+    while (rp < end) {                      /* sections; strange ones are passed over */
+        tag = g8(); v = g16(); p = rp + v;
+        if (tag == 'B' && v <= SEAT_ROOM) { memcpy(C.seatbook, rp, v); C.books = v; }
+        else if (tag == 'M') while (rp < p) {
+            k.kind = g8(); k.num = g8(); k.h = g16(); k.day = g16(); k.a = g16(); k.b = g16();
+            i = g8(); memcpy(k.name, rp, i); k.name[i] = 0; rp += i;
+            learn(&k);
+        }
+        else if (tag == 'T') while (rp < p) {
+            v = strlen((char *)rp) + 1;
+            journal(rp, v);
+            rp += v;
+        }
+        rp = p;
     }
     return gap ? R_GAP : R_OK;
 }
 static const char *const verdict[] = {
-    "read.", "does not open. Wrong codebook?", "is old news.", "is not for us.", "read. One before it is missing!" };
+    "read.", "does not open. Wrong codebook?", "is old news.", "is not for us.", "read. One before it is missing!",
+    "holds the current rules.", "needs a newer game disk." };
 
-static u8 got;
+static u8 got, keep;                        /* keep: INBOX is not done with */
 static void finish(void)
 {
     static u8 r;
     inmsg = 0;
     r = satchel();
+    if (r == R_BAD || r == R_NEWER) keep = 1;
     if (r == R_OLD) return;                 /* report disks repeat themselves, in case one went astray */
-    if (r == R_OK || r == R_GAP) ++got;
+    if (r == R_OK || r == R_GAP || r == R_RULES) ++got;
     if (row > 22) { wipe(2, 24); row = 2; }
     at(1, row, "Satchel", INK); at(9, row, verdict[r], r == R_BAD || r == R_GAP ? RED : LGREEN);
     ++row;
@@ -498,12 +558,108 @@ static u8 feed(void)
     }
     return inmsg ? codeline() : 1;
 }
+/* ---- a newer game -------------------------------------------------------------
+ * When the server's game is not this one, the report disk carries it as files
+ * UPDATE 1, UPDATE 2... Each part is one block of memory at most, and is
+ * signed like everything else that comes from the server. The parts are
+ * checked before they are used, joined under another name on the player's own
+ * disk, and only then put in place of the old game.
+ *
+ * NEVER CHANGE what is read here. A game of any age must be able to read an
+ * update, or its owner is left behind: he has nothing but email.
+ *   0 kind 4   1 warlord   3 tag   11 form 1   12 build   14 part   15 parts
+ *   16 length of name   17 name, then the program */
+#define PART ((u8 *)&A)
+static u16 newer;                           /* the build on offer, or 0 */
+static u8 nm[10];
+static const char *partname(u8 n) { memcpy(nm, "UPDATE ", 7); nm[7] = '0' + n; nm[8] = 0; return (char *)nm; }
+static void lookfornew(u8 here)             /* here: this is his own disk */
+{
+    static u8 h[16], i; static int n;
+    if (!opened(partname(1))) return;
+    n = cbm_read(2, h, 16); cbm_close(2);
+    newer = 0;
+    if (n == 16 && h[0] == 4 && h[1] == me[0] && h[2] == me[1] && h[11] == 1) newer = h[12] | (u16)h[13] << 8;
+    if (newer > BUILD) return;
+    newer = 0;                              /* we have it, or better: the turn counts and this does not */
+    if (here) for (i = 1; i < 4; ++i) { strcpy(line, "S0:"); strcat(line, partname(i)); dos(line); }
+}
+static u8 part(u8 n)                        /* read part n into PART, and check it */
+{
+    static int k; static u8 *p, ok, again;
+    for (again = 0;; again = 1) {           /* it may be on the disk that is in already */
+        if (again) { foot("Disk with the UPDATE in: a key, or Q"); if (key() == 'Q') return 0; }
+        dos("I0");
+        if (!opened(partname(n))) { if (again) { moan("It is not on that disk. Press a key."); key(); } continue; }
+        say("Reading...");
+        p = PART; envlen = 0;
+        while (envlen < UPDATE_ROOM && (k = cbm_read(2, p, UPDATE_ROOM - envlen > 254 ? 254 : UPDATE_ROOM - envlen)) > 0) { p += k; envlen += k; }
+        cbm_close(2);
+        say("Checking...");
+        ok = 0;
+        if (envlen > 40 && PART[0] == 4 && PART[1] == me[0] && PART[2] == me[1]) {
+            msg = PART; mactag(); msg = env;
+            ok = !memcmp(t, PART + 3, 8) && PART[11] == 1 && (PART[12] | (u16)PART[13] << 8) == newer && PART[14] == n && PART[16] < 17;
+        }
+        if (ok) return 1;
+        moan("That part is damaged. Press a key."); key();
+    }
+}
+static u8 load(void);
+static void update(void)
+{
+    static u8 n, parts, bad; static u16 len; static char to[17], b[44]; static u8 *p;
+    bar("A newer game");
+    top = 2; bottom = 23; row = 2; tx = wl = 0; ink = INK;
+    outs("The server has sent you a newer game. This one can put it on your own disk in its place. "
+         "It takes some minutes, and you may be asked to change disks. Your campaign is safe.\n\n");
+    outs(BUILD_NAME); outs(" will become build "); outn(newer); out('.'); flushword();
+    foot("Install it now? Y/N");
+    if (key() != 'Y') return;
+    settled = 1;
+    if (!save()) return;
+    /* from here the campaign is on the disk and not in memory */
+    for (bad = 0, parts = 1, n = 1; n <= parts; ++n) {
+        wipe(12, 14); at(1, 12, "part", INK); num(6, 12, n, HOT);
+        if (!part(n)) { bad = 1; break; }
+        parts = PART[15];
+        at(8, 12, "of", INK); num(11, 12, parts, INK); at(13, 12, "is good", LGREEN);
+        memcpy(to, PART + 17, PART[16]); to[PART[16]] = 0;
+        p = PART + 17 + PART[16]; len = envlen - 17 - PART[16];
+        mine(1);
+        say("Writing...");
+        if (n == 1) dos("S0:NEW GAME");
+        cbm_open(2, dev, 2, n == 1 ? "0:NEW GAME,P,W" : "0:NEW GAME,P,A");
+        bad = dos("");
+        if (!bad && cbm_write(2, p, len) != (int)len) bad = 1;
+        cbm_close(2);
+        if (!bad) bad = dos("");
+        if (bad) { moan(dosmsg); key(); break; }
+    }
+    if (!bad) {
+        strcpy(b, "S0:"); strcat(b, to); dos(b);
+        strcpy(b, "R0:"); strcat(b, to); strcat(b, "=NEW GAME");
+        if (!dos(b)) {
+            while (parts) { strcpy(b, "S0:"); strcat(b, partname(parts--)); dos(b); }     /* if they were saved here */
+            C.day = 0;                      /* there is a piece of program there now */
+            bar("A newer game");
+            at(1, 2, "It is on your disk. Press a key, then", INK);
+            at(1, 3, "load the game again as you always do.", INK);
+            beep(50, 10); key();
+            asm("jmp $FCE2");
+        }
+        moan(dosmsg); key();
+    }
+    mine(1); dos("S0:NEW GAME");            /* leave everything as it was */
+    if (!load()) asm("jmp $FCE2");
+}
 static void takein(void)
 {
-    static int n, i; static u8 buf[128], bad;
-    bar("Fetch reports"); row = 2; got = 0; inmsg = 0; ll = 0; bad = 0;
+    static int n, i; static u8 buf[128], bad, here;
+    bar("Fetch reports"); row = 2; got = 0; inmsg = 0; ll = 0; bad = 0; keep = 0;
     say("Reading INBOX...");
     dos("I0");
+    here = !settled || ours();
     if (!opened("INBOX")) { moan(dosmsg); key(); return; }
     while ((n = cbm_read(2, buf, 128)) > 0)
         for (i = 0; i < n; ++i) {
@@ -513,76 +669,143 @@ static void takein(void)
             } else if (ll < 80) lb[ll++] = buf[i];
         }
     cbm_close(2);
-    if (got) save();
+    lookfornew(here);
+    if (got && !save()) keep = 1;
+    if (here && settled && !keep && !bad) dos("S0:INBOX");       /* make room for the next one */
     if (bad) moan("A line of INBOX is damaged. Press a key.");
     else say(got ? "Read your reports. Press a key." : "Nothing new. Press a key.");
     key();
+    if (newer) update();
 }
 static void fetch(void)
 {
     bar("Fetch reports");
     at(1, 2, "Put in the disk with your reports.", INK);
+    at(1, 3, "If your mail program saved INBOX on", INK);
+    at(1, 4, "this one, leave it in.", INK);
     foot("Press a key, or Q"); if (key() != 'Q') takein();
 }
-/* ---- order slips ------------------------------------------------------------ */
+/* ---- order slips ------------------------------------------------------------
+ * A slip is things to take and steps to walk, or a single command. The words
+ * for all of them are in the rulebook; only these belong to the paper itself:
+ * TAKE SAY FROM BAND UNDO CLEAR, and a number of DAYS on a line of its own. */
 typedef struct { u8 v; u16 a, n; } Step;
+typedef struct { u8 i; u16 n; } Item;
+#define MAXITEM 16
+#define MAXVAL 8
 static struct {
-    u8 op, flags; u16 origin, men, arms; u8 carts; u16 cargo, guns, rounds; u8 make, fdays, pack;
-    char text[LETTER + 1]; u8 n; Step st[MAX_STEPS]; u8 num, work[4]; u16 deal; u8 what;
+    u8 shape; u16 origin; u8 num, code;     /* which band, or which command */
+    u8 nitem; Item item[MAXITEM];
+    u8 n; Step st[MAX_STEPS];
+    u8 nval; u16 val[MAXVAL];
+    char text[LETTER + 1];
 } D;
 static u8 *wp;
 static void p8(u8 v) { *wp++ = v; }
 static void p16(u16 v) { *wp++ = v; *wp++ = v >> 8; }
-static void ptext(const char *s) { static u8 n; n = strlen(s); p8(n); memcpy(wp, s, n); wp += n; }
+static void ptext(void) { static u8 n; n = strlen(D.text); p8(n); memcpy(wp, D.text, n); wp += n; }
 
-static void cleardraft(void)
+static void cleardraft(void) { memset(&D, 0, sizeof D); D.shape = SEND; D.origin = C.seat; }
+
+static void outdays(u16 n) { outn(n); outs(n == 1 ? " day" : " days"); }
+static void outitem(u8 i, u16 n);
+static u8 *op_; static u8 ol;
+/* a line of the rulebook, with its argument where the % is */
+static void reads(const Rec *r, u16 a, u16 n)
 {
-    memset(&D, 0, sizeof D);
-    D.op = OP_SEND; D.origin = C.seat; D.men = 1;
+    static u8 c, i; static const Rec *j;
+    op_ = SHOW(r); ol = *op_++;
+    while (ol) {
+        --ol; c = *op_++;
+        if (c != '%') { out(c); continue; }
+        switch (r->kind) {
+        case WHERE: outs(nameof(a)); break;
+        case WAY: outs(dirs[(a - 1) & 7]); out(' '); outdays(n); break;
+        case DAYS: outdays(n); break;
+        case GOOD: { static u8 *p; static u8 l; p = op_; l = ol; outitem(a, n); op_ = p; ol = l; } break;
+        case NAME: outs(D.text); break;
+        case SHARES:
+            for (i = 0, j = find('J', 0); j; ++i, j = find('J', j)) {
+                if (i) outs(", ");
+                for (c = 0; c < j->len; ++c) out(j->word[c] | 0x20);
+                out(' '); outn(D.val[i]);
+            }
+            break;
+        default: outn(n);
+        }
+    }
+}
+static void outitem(u8 i, u16 n)
+{
+    static const Rec *r; static u8 c, l;
+    if (!(r = coded('I', i))) { outs("? "); outn(n); return; }
+    if (*SHOW(r)) { reads(r, 0, n); return; }
+    if (r->flags & I_COUNTED || r->flags & I_TRADED) { outn(n); out(' '); }
+    if (n == 1) for (; r; r = find('I', r)) if (r->code == i && !(r->flags & (I_COUNTED | I_TRADED))) break;  /* MAN, for one of the MEN */
+    if (!r) r = coded('I', i);
+    l = r->len; if (n == 1 && l && r->word[l - 1] == 'S') --l;
+    for (c = 0; c < l; ++c) out(r->word[c] >= 'A' ? r->word[c] | 0x20 : r->word[c]);
 }
 static void showstep(const Step *s)
 {
-    outs(verbs[s->v]);
-    if (s->v == GO) outs(nameof(s->a));
-    else if (s->v == HEAD) outs(dirs[s->a - 1]);
-    if (s->v == HEAD || s->v == WAIT || s->v == HOLD || s->v == DIG) { out(' '); outn(s->n); outs(s->n == 1 ? " day" : " days"); }
-    else if (s->v == DROP) { if (s->n) outn(s->n); else outs("all we can"); }
-    else if (s->v == OFFER || s->v == FOR) {
-        outn(s->n); out(' ');
-        if ((u8)s->a >> 4) { outs(makes[(u8)s->a >> 4]); out(' '); }
-        outs(goods[s->a & 15]);
-        if (s->a >> 8) { outs(", every "); outn(s->a >> 8); outs(" days"); }
+    static const Rec *r, *b;                /* TALK and GIVE are one step: with a number and without */
+    for (b = 0, r = find('V', 0); r; r = find('V', r)) {
+        if (r->code != s->v || !*SHOW(r)) continue;
+        b = r;
+        if (r->kind == NONE ? !s->n : (r->kind != NUMBER && r->kind != MAYBE) || s->n) break;
     }
-    else if (s->v == TALK && s->n) { outs(", give "); outn(s->n); }
+    if (b) reads(b, s->a, s->n); else outs("?");
 }
-static void showparty(void)
+static const Rec *command(void)
 {
-    outn(D.men); outs(D.men == 1 ? " man" : " men");
-    if (D.arms) { outs(", "); outn(D.arms); outs(" arms"); }
-    if (D.carts) { outs(", "); outn(D.carts); outs(" carts"); }
-    if (D.cargo) { outs(", "); outn(D.cargo); outs(" food"); }
-    if (D.fdays) { outs(", "); outn(D.fdays); outs(" days' food each"); }
-    if (D.guns || D.rounds) {
-        outs(", "); outn(D.guns); out(' '); if (D.make) { outs(makes[D.make]); out(' '); }
-        outs("guns, "); outn(D.rounds); outs(" rounds");
+    static const Rec *r;
+    return (r = coded('C', D.code)) ? r : coded('A', D.code);
+}
+static u8 taken;                            /* does the party number anyone? */
+static void showhead(void)
+{
+    static u8 i; static const Rec *r;
+    if (D.shape == COMMAND) {
+        if (!(r = command())) { outs("?"); return; }
+        if (r->kind == SHARES) { outs(nameof(D.origin)); outs(": "); }
+        reads(r, D.val[0], D.val[0]);
+    } else if (D.shape == BAND) { outs("Band "); outn(D.num); }
+    else {
+        outs(nameof(D.origin)); outs(" sends ");
+        for (taken = 0, i = 0; i < D.nitem; ++i) if (D.item[i].i == 1) taken = 1;
+        if (!taken && (r = find('D', 0)) != 0) reads(r, 0, 0);
     }
-    if (D.flags & F_LEAD) outs(", and you");
-    if (D.flags & F_SHIP) outs(", by ship");
-    if (D.flags & F_HORSE) outs(", mounted");
-    if (D.flags & F_BOAT) outs(", by boat");
+    for (i = 0; i < D.nitem; ++i) {
+        if (i || D.shape != SEND || !taken) outs(", ");
+        outitem(D.item[i].i, D.item[i].n);
+    }
+}
+static void showsteps(u8 run)               /* run: all in one line */
+{
+    static u8 i;
+    for (i = 0; i < D.n; ++i) {
+        if (run) outs(i ? ", " : ": "); else { outn(i + 1); out(' '); }
+        showstep(D.st + i);
+        if (!run) { flushword(); newline(); }
+    }
 }
 static u8 encode(u8 *to)                    /* D to wire form; returns length */
 {
     static u8 i;
     wp = to;
-    p8(D.op); p8(D.flags | (D.pack > 2 ? (D.pack - 2) << 5 : 0));
-    if (D.op == OP_SPREAD) return wp - to;
-    if (D.op == OP_DEAL) { p16(D.deal); p8(D.what); return wp - to; }
-    if (D.op == OP_WORK) { p16(D.origin); for (i = 0; i < 4; ++i) p8(D.work[i]); return wp - to; }
-    if (D.op == OP_RECALL) p8(D.num);
-    else { p16(D.origin); p16(D.men); p16(D.arms); p8(D.carts); p16(D.cargo + (D.fdays > 2 ? D.men * (D.fdays - 2) : 0)); p16(D.guns); p16(D.rounds); p8(D.make); ptext(D.text); }
-    p8(D.n);
-    for (i = 0; i < D.n; ++i) { p8(D.st[i].v); p16(D.st[i].a); p16(D.st[i].n); }
+    p8(D.shape);
+    if (D.shape == BAND) p8(D.num); else { if (D.shape == COMMAND) p8(D.code); p16(D.origin); }
+    p8(D.nitem);
+    for (i = 0; i < D.nitem; ++i) { p8(D.item[i].i); p16(D.item[i].n); }
+    if (D.shape == COMMAND) {
+        p8(D.nval);
+        for (i = 0; i < D.nval; ++i) p16(D.val[i]);
+    }
+    if (D.shape != BAND) ptext();
+    if (D.shape != COMMAND) {
+        p8(D.n);
+        for (i = 0; i < D.n; ++i) { p8(D.st[i].v); p16(D.st[i].a); p16(D.st[i].n); }
+    }
     return wp - to;
 }
 static void decode(u8 *from)                /* and back, for the list */
@@ -590,52 +813,77 @@ static void decode(u8 *from)                /* and back, for the list */
     static u8 i;
     memset(&D, 0, sizeof D);
     rp = from;
-    D.op = g8(); D.flags = g8(); D.pack = 2 + (D.flags >> 5);
-    if (D.op == OP_WORK) { D.origin = g16(); for (i = 0; i < 4; ++i) D.work[i] = g8(); return; }
-    if (D.op == OP_AMBITION || D.op == OP_SPREAD) return;
-    if (D.op == OP_DEAL) { D.deal = g16(); D.what = g8(); return; }
-    if (D.op == OP_RECALL) D.num = g8();
-    else {
-        D.origin = g16(); D.men = g16(); D.arms = g16(); D.carts = g8(); D.cargo = g16();
-        D.guns = g16(); D.rounds = g16(); D.make = g8();
-        i = g8(); memcpy(D.text, rp, i); rp += i;
+    D.shape = g8();
+    if (D.shape == BAND) D.num = g8(); else { if (D.shape == COMMAND) D.code = g8(); D.origin = g16(); }
+    D.nitem = g8();
+    for (i = 0; i < D.nitem; ++i) { D.item[i].i = g8(); D.item[i].n = g16(); }
+    if (D.shape == COMMAND) {
+        D.nval = g8();
+        for (i = 0; i < D.nval; ++i) D.val[i] = g16();
     }
-    D.n = g8();
-    for (i = 0; i < D.n; ++i) { D.st[i].v = g8(); D.st[i].a = g16(); D.st[i].n = g16(); }
+    if (D.shape != BAND) { i = g8(); memcpy(D.text, rp, i); rp += i; }
+    if (D.shape != COMMAND) {
+        D.n = g8();
+        for (i = 0; i < D.n; ++i) { D.st[i].v = g8(); D.st[i].a = g16(); D.st[i].n = g16(); }
+    }
 }
-static u8 enqueue(u8 n)                     /* order is in env[0..n-1] */
+static u8 enqueue(void)                     /* put D in the satchel */
 {
+    static u16 n;
+    n = 14 + D.nitem * 3 + D.n * 5 + D.nval * 2 + strlen(D.text);
+    if (n > 255) { moan("That is too much for one slip."); key(); return 0; }
     if (C.nq >= 12 || C.qlen + n + 1 > QSIZE) { moan("The satchel is full. Seal it first."); key(); return 0; }
-    C.q[C.qlen] = n; memcpy(C.q + C.qlen + 1, env, n);
+    n = encode(C.q + C.qlen + 1);
+    C.q[C.qlen] = n;
     C.qlen += n + 1; ++C.nq;
     return 1;
 }
 
-/* the order language. next() cuts the line into words in w. */
+/* the order language. next() cuts the line into words in w; match() looks for
+ * a word or phrase of the rulebook, and does not mind an S more or less. */
 static const char *lp;
 static char w[42];
+static u8 isend(u8 c) { return !c || c == ' ' || c == ',' || c == '.'; }
+static void skip(void) { while (*lp == ' ' || *lp == ',' || *lp == '.') ++lp; }
 static u8 next(void)
 {
     static u8 n;
-    while (*lp == ' ' || *lp == ',' || *lp == '.') ++lp;
+    skip();
     n = 0;
     while (*lp && *lp != ' ' && *lp != ',') w[n++] = *lp++;
     if (n && w[n - 1] == '.') --n;
     w[n] = 0;
     return n;
 }
-static u8 is(const char *s) { return !strcmp(w, s); }
-static u8 starts(const char *s) { return !strncmp(w, s, strlen(s)); }
-static u8 same(const char *s)               /* the word, whatever its case */
+static u8 match(const Rec *r)
 {
-    static u8 i;
-    for (i = 0; w[i] && s[i]; ++i) if ((w[i] & 0xDF) != (s[i] & 0xDF)) return 0;
-    return w[i] == s[i];
+    static const char *p, *q; static u8 n;
+    skip();
+    if (!(n = r->len)) return 0;
+    p = lp; q = r->word;
+    while (n && *p == *q) {
+        if (*p == ' ') while (p[1] == ' ') ++p;
+        ++p; ++q; --n;
+    }
+    if (n > 1 || (n && *q != 'S')) return 0;
+    if (!n && *p == 'S') ++p;
+    if (!isend(*p)) return 0;
+    lp = p;
+    return 1;
 }
+static u8 is(const char *s) { return !strcmp(w, s); }
 static u8 isnum(void) { return w[0] >= '0' && w[0] <= '9'; }
 static u16 number(void)
 {
     static u32 v; v = strtoul(w, 0, 10); return v > 65535UL ? 65535U : (u16)v;
+}
+static u8 anumber(u16 *to)                  /* the next word, if it is a number */
+{
+    static const char *back;
+    back = lp;
+    if (next() && isnum()) { *to = number(); return 1; }
+    lp = back;
+    return 0;
 }
 static u8 compass(void)                     /* reads a direction, 1-8, or 0 */
 {
@@ -660,189 +908,200 @@ static Mark *place(void)                    /* the rest of the line is a name */
     static const char *back;
     back = lp; next();
     if (!is("TO")) lp = back;
-    while (*lp == ' ') ++lp;
+    skip();
     return byname(lp);
 }
-static const char *step(u8 v, u16 a, u16 n)
+static char cm[60];
+static const char *about(const char *s, const Rec *r, const char *tail)     /* a complaint with a word in it */
 {
-    if (D.n >= MAX_STEPS) return "The slip is full.";
-    if (D.n && D.st[D.n - 1].v == RETURN) return "They are already told to return.";
-    if (v != FOR && D.n && D.st[D.n - 1].v == OFFER) return "First say what it is FOR.";
-    D.st[D.n].v = v; D.st[D.n].a = a; D.st[D.n].n = n; ++D.n;
-    return 0;
+    static u8 n;
+    strcpy(cm, s); n = strlen(cm);
+    if (r && n + r->len < 38) { memcpy(cm + n, r->word, r->len); cm[n + r->len] = 0; }
+    strcat(cm, tail); cm[38] = 0;
+    return cm;
 }
-static const char *days(u8 v, u16 a)        /* optional FOR n DAYS */
+static const char nobody[] = "No one has heard of that place.";
+static const char full[] = "The slip is full.";
+
+static const char *additem(const Rec *r, u8 given, u16 n)
 {
-    next(); if (is("FOR")) next();
-    return step(v, a, isnum() ? number() : 1);
-}
-static u8 gk; static u16 gn;
-static const char *good(void)               /* "500 AMERICAN ROUNDS" to gk, gn */
-{
-    static u8 i, mk;
-    next(); if (!isnum() || !(gn = number())) return "How much of it?";
-    next(); mk = 0;
-    for (i = NMAKE; i; --i) if (same(makes[i])) { mk = i; next(); break; }
-    if (is("FOOD") || starts("RATION")) gk = 1; else if (starts("SCRAP")) gk = 2; else if (starts("ARM")) gk = 3;
-    else if (starts("GUN")) gk = 4; else if (starts("ROUND")) gk = 5;
-    else return "Food, scrap, arms, guns or rounds?";
-    if (gk > 3) {
-        if (!mk) return "Whose make? AMERICAN, LATIN, EUROPEAN..";
-        gk |= mk << 4;
+    static u8 i;
+    if (D.shape == COMMAND || (D.shape == BAND && !(r->flags & I_ANYORDER))) return "Only people setting out can take that.";
+    if (!given) { if (r->flags & I_COUNTED) return about("How many ", r, "?"); n = 1; }
+    if (r->next && n > r->next) {
+        strcpy(cm, "The most is "); utoa(r->next, cm + 12, 10); strcat(cm, "."); return cm;
     }
+    for (i = 0; i < D.nitem; ++i) if (D.item[i].i == r->code) break;
+    if (i == MAXITEM) return full;
+    if (!n) {                               /* none after all */
+        if (i < D.nitem) { --D.nitem; memmove(D.item + i, D.item + i + 1, (D.nitem - i) * sizeof(Item)); }
+        return 0;
+    }
+    if (i == D.nitem) ++D.nitem;
+    D.item[i].i = r->code; D.item[i].n = n;
     return 0;
 }
-static const char *parse(void)              /* line -> D; returns a complaint or 0 */
+static u8 gi; static u16 gn;
+static const char *good(void)               /* "500 AMERICAN ROUNDS" to gi, gn */
 {
-    static u8 d; static u16 n; static Mark *m; static Step *s; static const char *e;
-    lp = line;
-    if (!next()) return 0;
+    static const Rec *r;
+    if (!anumber(&gn) || !gn) return "How much of it?";
+    for (r = find('I', 0); r; r = find('I', r)) if (r->flags & I_TRADED && match(r)) { gi = r->code; return 0; }
+    for (r = find('I', 0); r; r = find('I', r)) if (match(r)) return about("Which ", r, "? Say whose.");
+    return "Nobody trades in that.";
+}
+static const char *dostep(const Rec *r)
+{
+    static u8 v; static u16 a, n; static const Rec *b; static const char *e; static Mark *m;
+    if (D.shape == COMMAND) return "That is a slip of its own. CLEAR first.";
+    if (D.n >= MAX_STEPS) return full;
+    v = 0; b = 0;
+    if (D.n) {
+        v = D.st[D.n - 1].v; b = coded('V', v);
+        if (b->flags & S_LAST) return about("Nothing can come after ", b, ".");
+        if (b->next && b->next != r->code) return about("First say ", coded('V', b->next), ".");
+    } else if (D.shape == SEND && !(r->flags & S_FIRST)) return "Begin with GO TO or HEAD.";
+    if (r->flags >> 3 && r->flags >> 3 != v) return about("That comes after ", coded('V', r->flags >> 3), ".");
+    a = 0; n = 0;
+    switch (r->kind) {
+    case WHERE: if (!(m = place())) return nobody; a = m->h; break;
+    case WAY: next(); if (!(a = compass())) return "Which way?";    /* and on */
+    case DAYS: e = lp; next(); if (!is("FOR")) lp = e; if (!anumber(&n)) n = 1; break;
+    case MAYBE: anumber(&n); break;
+    case NUMBER: if (!anumber(&n) || !n) return "How many?"; break;
+    case GOOD: if ((e = good()) != 0) return e; a = gi; n = gn; break;
+    case NAME: skip(); if (*lp && D.shape == SEND) { strncpy(D.text, lp, 14); D.text[14] = 0; } break;
+    }
+    D.st[D.n].v = r->code; D.st[D.n].a = a; D.st[D.n].n = n; ++D.n;
+    return 0;
+}
+static const char *docommand(const Rec *r)
+{
+    static u8 i, sum; static const Rec *j; static Mark *m; static u16 n;
+    if (D.n || D.shape == BAND) return "That needs a slip of its own.";
+    D.nval = 0;
+    switch (r->kind) {
+    case NUMBER: if (!anumber(&n)) return "Which? Give its number."; D.val[0] = n; D.nval = 1; break;
+    case WHERE: if (!(m = place())) return nobody; D.val[0] = m->h; D.nval = 1; break;
+    case NAME: skip(); strncpy(D.text, lp, 14); D.text[14] = 0; break;
+    case SHARES:
+        for (i = sum = 0, j = find('J', 0); j && i < MAXVAL; ++i, j = find('J', j)) {
+            if (!anumber(&n) || n > j->kind) return about("How much for ", j, "?");
+            D.val[i] = n; sum += n;
+        }
+        if (sum != find('J', 0)->kind) {
+            strcpy(cm, "The shares must add up to "); utoa(find('J', 0)->kind, cm + 26, 10); return cm;
+        }
+        D.nval = i; break;
+    }
+    D.shape = COMMAND; D.code = r->code; D.nitem = 0;
+    return 0;
+}
+static const char *phrase(void)             /* one order at lp; returns a complaint or 0 */
+{
+    static u8 d; static u16 n; static Mark *m; static const Rec *r; static const char *e, *back;
+again:
+    skip();
+    if (!*lp) return 0;
+    back = lp; next();
     if (isnum()) {                          /* "6 DAYS" completes the step above */
         n = number(); next();
-        if (starts("DAY") && D.n) {
-            s = D.st + D.n - 1;
-            if (s->v == HEAD || s->v == WAIT || s->v == HOLD || s->v == DIG) { s->n = n; return 0; }
+        if (!strncmp(w, "DAY", 3) && D.n && (r = coded('V', D.st[D.n - 1].v)) != 0 && (r->kind == WAY || r->kind == DAYS)) {
+            D.st[D.n - 1].n = n; return 0;
         }
         return "Days of what?";
     }
-    if (is("GO") || is("GOTO")) {
-        if (!(m = place())) return "No one has heard of that place.";
-        return step(GO, m->h, 0);
-    }
-    if (is("HEAD") || is("WALK") || is("MARCH") || is("RIDE") || is("SAIL")) {
-        next(); if (!(d = compass())) return "Head which way?";
-        return days(HEAD, d);
-    }
-    if (is("WAIT")) return days(WAIT, 0);
-    if (is("HOLD") || is("GUARD")) return days(HOLD, 0);
-    if (is("DIG") || is("SCAVENGE")) return days(DIG, 0);
-    if (is("DROP") || is("BURY") || is("UNLOAD")) { next(); return step(DROP, 0, isnum() ? number() : 0); }
-    if (is("TALK")) return step(TALK, 0, 0);
-    if (is("GIVE")) { next(); if (!isnum()) return "Give how much?"; return step(TALK, 0, number()); }
-    if (is("STORM") || is("ATTACK")) return step(STORM, 0, 0);
-    if (is("RAID")) return step(RAID, 0, 0);
-    if (is("RETURN") || is("HOME")) return step(RETURN, 0, 0);
-    if (is("SETTLE")) {
-        while (*lp == ' ') ++lp;
-        if (*lp) { strncpy(D.text, lp, 14); D.text[14] = 0; }
-        return step(SETTLE, 0, 0);
-    }
     if (is("SAY")) {                        /* a letter grows a line at a time */
-        while (*lp == ' ') ++lp;
+        if (D.shape != SEND) return "Only people setting out take letters.";
+        skip();
         d = strlen(D.text);
         if (d + strlen(lp) + 1 > LETTER) return "There is no more room on the paper.";
         if (d) D.text[d++] = ' ';
         strcpy(D.text + d, lp); return 0;
     }
-    if (is("WRITE") || is("LETTER")) {      /* there, hand it over, and home */
-        if (!(m = place())) return "No one has heard of that place.";
-        if (D.n + 3 > MAX_STEPS) return "The slip is full.";
-        step(GO, m->h, 0); step(TALK, 0, 0); return step(RETURN, 0, 0);
-    }
-    if (is("OFFER")) {                      /* OFFER this FOR that EVERY so often: one line or three */
-        if ((e = good()) != 0) return e;
-        if (D.n + 2 > MAX_STEPS) return "The slip is full.";
-        if ((e = step(OFFER, gk, gn)) != 0 || !next()) return e;
-    }
-    if (is("FOR")) {
-        if (!D.n || D.st[D.n - 1].v != OFFER) return "OFFER something first.";
-        if ((e = good()) != 0) return e;
-        if ((e = step(FOR, gk, gn)) != 0 || !next()) return e;
-    }
-    if (is("EVERY")) {
-        next(); n = isnum() ? number() : 0;
-        if (!n || n > 255) return "EVERY how many DAYS?";
-        for (d = D.n; d; --d) if (D.st[d - 1].v == OFFER) { s = D.st + d - 1; s->a = (s->a & 0xFF) | n << 8; return 0; }
-        return "OFFER something first.";
-    }
-    if (is("ACCEPT") || is("END")) {
-        d = is("END"); next(); if (!isnum()) return "Which bargain? Give its number.";
-        D.op = OP_DEAL; D.deal = number(); D.what = d ? 2 : 1; return 0;
-    }
     if (is("FROM")) {
         if (!(m = place()) || m->kind != M_OWN) return "That is not a place of yours.";
         D.origin = m->h; return 0;
     }
-    if (is("BOARD")) return step(BOARD, 0, 0);
-    if (is("ARM") || is("DELIVER")) return step(ARM, 0, 0);
-    if (is("LEAD") || is("I")) { D.flags |= F_LEAD; return 0; }
-    if (is("TELL")) { D.op = OP_SPREAD; return 0; }
     if (is("BAND")) {                       /* new orders for people already out */
-        next(); n = number();
+        if (!anumber(&n)) n = 0;
         for (m = C.mark; m < C.mark + C.nmark; ++m) if (m->num && m->num == n && m->kind == M_BAND) break;
         if (!n || m == C.mark + C.nmark) return "No such band on the list.";
-        D.op = OP_RECALL; D.num = n; return 0;
+        if (D.shape != BAND) { D.nitem = 0; D.text[0] = 0; }
+        D.shape = BAND; D.num = n; return 0;
     }
-    if (is("WORK")) {
-        n = 0;
-        for (d = 0; d < 4; ++d) { next(); if (!isnum()) return "WORK fields scrap arms walls, tenths"; D.work[d] = number(); n += D.work[d]; }
-        if (n != 10) return "The four shares must add up to 10.";
-        D.op = OP_WORK; return 0;
-    }
+    if (is("UNDO")) { if (D.shape == COMMAND) cleardraft(); else if (D.n) --D.n; return 0; }
+    if (is("CLEAR")) { cleardraft(); return 0; }
     if (is("TAKE")) {
         for (;;) {
-            n = 0; if (!next()) return 0;
+            back = lp;
+            if (!next()) return 0;
             if (is("AND") || is("A")) continue;
-            if (isnum()) { n = number(); next(); }
-            if (starts("MEN") || is("MAN")) D.men = n ? n : 1;
-            else if (starts("ARM")) D.arms = n;
-            else if (starts("CART")) D.carts = n > 255 ? 255 : n;
-            else if (is("FOOD") || starts("RATION")) D.cargo = n;
-            else if (starts("DAY")) {                       /* TAKE 6 DAYS FOOD: on each back */
-                if (n < 2 || n > 10) return "A back carries 2 to 10 days' food.";
-                D.fdays = n; next(); if (!is("FOOD") && !w[0]) return 0;
-            }
-            else if (starts("HORSE")) D.flags |= F_HORSE;
-            else if (starts("BOAT") || starts("RAFT")) D.flags |= F_BOAT;
-            else if (starts("SHIP")) D.flags |= F_SHIP;
-            else if (starts("GUN") || starts("RIFLE")) D.guns = n;
-            else if (starts("ROUND") || starts("BULLET") || starts("AMMO")) D.rounds = n;
-            else {
-                for (d = NMAKE; d; --d) if (same(makes[d])) break;
-                if (!d) return "Take men arms carts food guns rounds...";
-                D.make = d; if (!n) continue;
-                next();
-                if (starts("GUN") || starts("RIFLE")) D.guns = n; else if (starts("ROUND")) D.rounds = n; else return "Guns or rounds?";
-            }
+            lp = back; n = 0; d = anumber(&n);
+            for (r = find('I', 0); r; r = find('I', r)) if (r->flags & I_TAKEN && match(r)) break;
+            if (!r) return "They cannot take that. Try HELP.";
+            if ((e = additem(r, d, n)) != 0) return e;
         }
     }
-    if (is("PACK")) {                       /* food for the man who takes this order there */
-        next(); n = isnum() ? number() : 0;
-        if (n < 2 || n > 9) return "Pack him 2 to 9 days' food.";
-        D.pack = n; return 0;
+    lp = back;
+    for (r = find('V', 0); r; r = find('V', r)) if (match(r)) {
+        if ((e = dostep(r)) != 0) return e;
+        if (r->kind == GOOD) goto again;    /* OFFER, FOR and EVERY may share a line */
+        return 0;
     }
-    if (is("RIDER")) { D.flags |= F_RIDER; return 0; }
-    if (is("UNDO")) { if (D.n) --D.n; return 0; }
-    if (is("CLEAR")) { cleardraft(); return 0; }
+    for (r = find('C', 0); r; r = find('C', r)) if (match(r)) return docommand(r);
+    for (r = find('I', 0); r; r = find('I', r)) if (r->flags & I_ALONE && match(r)) { n = 0; d = anumber(&n); return additem(r, d, n); }
     return "They do not understand. Try HELP.";
 }
-static void help2(void)
+static const char *parse(void)
 {
-    bar("Letters, trade and the rest");
-    top = 2; bottom = 24; row = 2; tx = wl = 0; ink = INK;
-    outs("A letter: write as many SAY lines as you need, 160 letters in all.\n\n");
-    ink = HOT; outs("WRITE TO PRAGUE\nSAY SEND ME BREAD.\nSAY I WILL SEND YOU IRON.\n\n"); ink = INK;
-    outs("A bargain with another warlord. Leave out EVERY to trade just once.\n\n");
-    ink = HOT; outs("GO TO PRAGUE\nOFFER 500 LATIN ROUNDS\nFOR 200 FOOD\nEVERY 30 DAYS\n\n"); ink = INK;
-    outs("ACCEPT 3 agrees to one. END 3 stops it.\n\nLEAD: you go too. TELL ALL where you are. FROM another town. "
-         "BAND 12: new orders for people out. WORK 7 1 1 1: hands. RIDER: word by horse. PACK 6: more food for him.");
-    flushword(); foot("Press a key."); key();
+    static const Rec *r; static const u8 *p; static u8 i, l, was; static char b[42]; static Mark *m; static const char *e;
+    lp = line;
+    for (r = find('M', 0); r; r = find('M', r)) if (match(r)) {      /* one word for several steps */
+        if (!(m = place())) return nobody;
+        p = SHOW(r); l = *p++; was = D.n;
+        while (l) {
+            for (i = 0; l && *p != '|'; --l, ++p)
+                if (*p == '*') { strcpy(b + i, m->name); i += strlen(m->name); } else b[i++] = *p;
+            if (l) { --l; ++p; }
+            b[i] = 0; lp = b;
+            if ((e = phrase()) != 0) { D.n = was; return e; }
+        }
+        return 0;
+    }
+    return phrase();
+}
+static const char *unfinished(void)
+{
+    static const Rec *r;
+    if (D.shape == COMMAND) return 0;
+    if (!D.n) return "The slip is blank.";
+    r = coded('V', D.st[D.n - 1].v);
+    return r && r->next ? about("First say ", coded('V', r->next), ".") : 0;
 }
 static void help(void)
 {
-    bar("How to write a slip");
-    top = 2; bottom = 24; row = 2; tx = wl = 0; ink = INK;
-    outs("One step on each line, in order.\n\n");
-    ink = HOT;
-    outs("GO TO PRAGUE\nHEAD EAST\n6 DAYS\nRETURN\n");
-    ink = INK;
-    outs("\nWAIT, HOLD or DIG: add days. DROP 100 buries food or unloads it. GIVE 50 or TALK to win a town. "
-         "STORM, RAID, SETTLE and a name, SAY a letter, BOARD a ship, ARM a town with your guns.\n"
-         "\nTAKE 20 MEN 5 CARTS 200 FOOD, or 6 DAYS FOOD each; 10 GUNS 500 ROUNDS, HORSES, BOAT, SHIP. "
-         "\n\nUNDO CLEAR NAMES DONE");
-    flushword(); foot("SPACE for letters, trade and the rest."); if (key() == ' ') help2();
+    static u8 pg, l, c; static const u8 *p; static const Rec *r; static const char *s;
+    for (pg = 0; coded('H', pg); ++pg) {
+        bar("How to write a slip");
+        top = 2; bottom = 24; row = 2; tx = wl = 0; ink = INK;
+        for (r = find('H', 0); r; r = find('H', r)) if (r->code == pg)
+            for (p = SHOW(r), l = *p++; l; --l) {
+                c = *p++;
+                if (c & 0x80) { for (s = phrases + phr[c & 0x7F]; *s != 1; ++s) out(*s); } else out(c);
+            }
+        flushword(); ink = INK;
+        foot(coded('H', pg + 1) ? "SPACE for more, or Q" : "Press a key.");
+        if (key() == 'Q') return;
+    }
 }
 static void names(void);
+static u8 norules(void)
+{
+    if (C.booklen) return 0;
+    moan("No rulebook yet. Fetch reports first."); key();
+    return 1;
+}
 static void compose(void)
 {
     static u8 i; static const char *e; static u8 redraw;
@@ -851,21 +1110,9 @@ static void compose(void)
         if (redraw) {
             bar("An order slip"); at(26, 0, "HELP", WHITE); for (i = 26; i < 30; ++i) SCR[i] |= 0x80;
             top = 2; bottom = 22; row = 2; tx = wl = 0; ink = CYAN;
-            if (D.op == OP_RECALL) { outs("To band "); outn(D.num); }
-            else if (D.op == OP_DEAL) { outs(D.what == 1 ? "Accept bargain " : "End bargain "); outn(D.deal); }
-            else if (D.op == OP_SPREAD) outs("Messengers to every town and band you have, to say where you are.");
-            else if (D.op == OP_WORK) { outs(nameof(D.origin)); outs(": set hands to work, tenths:"); }
-            else { outs(nameof(D.origin)); outs(" sends "); showparty(); }
-            if (D.flags & F_RIDER) outs(" (by rider)");
-            if (D.pack > 2) { outs(" (messenger packs "); outn(D.pack); outs(" days' food)"); }
-            flushword(); row += 2; tx = 0; ink = HOT;
-            if (D.op == OP_WORK) {
-                outs("fields "); outn(D.work[0]); outs(" scrap "); outn(D.work[1]);
-                outs(" arms "); outn(D.work[2]); outs(" walls "); outn(D.work[3]); flushword();
-            } else {
-                for (i = 0; i < D.n; ++i) { outn(i + 1); out(' '); showstep(D.st + i); flushword(); newline(); }
-                if (D.text[0]) { ink = PINK; outs("\""); outs(D.text); outs("\""); flushword(); }
-            }
+            showhead(); flushword(); row += 2; tx = 0; ink = HOT;
+            showsteps(0);
+            if (D.text[0] && D.shape == SEND) { ink = PINK; outs("\""); outs(D.text); outs("\""); flushword(); }
             ink = INK;
             if (e) moan(e); else foot("Type a step, or DONE. Left arrow quits.");
             redraw = 0;
@@ -876,10 +1123,8 @@ static void compose(void)
         if (!strcmp(line, "HELP")) help();
         else if (!strcmp(line, "NAMES")) names();
         else if (!strcmp(line, "DONE")) {
-            if (D.op != OP_WORK && D.op != OP_SPREAD && D.op != OP_DEAL && !D.n) { e = "The slip is blank."; continue; }
-            if (D.n && D.st[D.n - 1].v == OFFER) { e = "First say what it is FOR."; continue; }
-            if (D.op == OP_SEND && D.st[0].v != GO && D.st[0].v != HEAD) { e = "Begin with GO TO or HEAD."; continue; }
-            if (enqueue(encode(env))) beep(40, 8);
+            if ((e = unfinished()) != 0) continue;
+            if (enqueue()) beep(40, 8);
             return;
         } else e = parse();
     }
@@ -888,29 +1133,9 @@ static void compose(void)
 static u8 *slipat(u8 i) { static u8 *p; p = C.q; while (i--) p += *p + 1; return p; }
 static void showslip(u8 *p)
 {
-    static u8 i;
-    if (p[1] == OP_AMBITION) {
-        outs("Ambition: ");
-        if (p[3] == 1) { outs("feed "); outn(p[4] | (u16)p[5] << 8); outs(" souls"); }
-        else if (p[3] == 2) { outs("hold "); outn(p[4] | (u16)p[5] << 8); outs(" places"); }
-        else {
-            outs(p[3] == 3 ? "the road to " : "rule ");
-            for (i = 0; i < p[6]; ++i) out(p[7 + i]);
-        }
-        return;
-    }
     decode(p + 1);
-    if (D.op == OP_WORK) {
-        outs(nameof(D.origin)); outs(" works");
-        for (i = 0; i < 4; ++i) { out(' '); outn(D.work[i]); }
-        return;
-    }
-    if (D.op == OP_DEAL) { outs(D.what == 1 ? "Accept bargain " : "End bargain "); outn(D.deal); return; }
-    if (D.op == OP_SPREAD) { outs("Tell everyone where you are"); return; }
-    if (D.op == OP_RECALL) { outs("Band "); outn(D.num); }
-    else { outs(nameof(D.origin)); outs(": "); showparty(); }
-    for (i = 0; i < D.n; ++i) { outs(i ? ", " : ": "); showstep(D.st + i); }
-    if (D.text[0]) outs(". With a letter.");
+    showhead(); showsteps(1);
+    if (D.text[0] && D.shape == SEND) outs(". With a letter.");
 }
 static void seal(void);
 static void orders(void)
@@ -928,7 +1153,7 @@ static void orders(void)
         flushword(); ink = INK;
         foot("N new  D drop one  S seal them  Q");
         k = key();
-        if (k == 'N') { i = C.nq; compose(); if (C.nq != i) dirty = 1; }
+        if (k == 'N' && !norules()) { i = C.nq; compose(); if (C.nq != i) dirty = 1; }
         else if (k == 'D' && C.nq) {
             foot("Tear up which slip?");
             k = key() - 'A';
@@ -945,29 +1170,28 @@ static void orders(void)
 /* ---- ambition ----------------------------------------------------------------- */
 static void ambition(void)
 {
-    static u8 k; static u16 n;
+    static u8 k, l; static const Rec *r; static const u8 *p;
+    if (norules()) return;
     bar("Ambition");
     top = 2; bottom = 24; row = 2; tx = wl = 0; ink = INK;
     outs("What will they say you did? Reach further and it is worth more. Giving one up costs you.\n\n");
-    ink = HOT;
-    outs("B Bread: feed so many souls\nC Crown: hold so many places\nR Road: a man walks to a far\n");
-    outs("  city and comes home alive\nT Throne: rule a named city\n");
+    for (r = find('A', 0); r; r = find('A', r)) {
+        ink = WHITE; out(r->next); out(' '); flushword(); ink = HOT;
+        for (p = SHOW(r), l = *p++; l; --l, ++p) if (*p == '%') outs("..."); else out(*p);
+        out(10);
+    }
     ink = INK;
     outs("\nAny name from the old world will do.\n"); flushword();
     foot("Choose, or Q");
     k = key();
-    wp = env; p8(OP_AMBITION); p8(0);
-    if (k == 'B' || k == 'C') {
-        at(1, 18, k == 'B' ? "How many souls?" : "How many places?", INK);
-        if (!ask(19, 18, 5)) return;
-        n = strtoul(line, 0, 10); if (!n) return;
-        p8(k == 'B' ? 1 : 2); p16(n); ptext("");
-    } else if (k == 'R' || k == 'T') {
-        at(1, 18, "Which city?", INK);
-        if (!ask(14, 18, 14) || !line[0]) return;
-        p8(k == 'R' ? 3 : 4); p16(0); ptext(line);
-    } else return;
-    if (enqueue(wp - env)) { save(); say("It goes with your next orders. Press."); key(); }
+    for (r = find('A', 0); r; r = find('A', r)) if (r->next == k) break;
+    if (!r) return;
+    atn(1, 18, r->word, r->len, INK);
+    if (!ask(r->len + 2, 18, r->kind == NAME ? 14 : 5) || !line[0]) return;
+    cleardraft(); D.shape = COMMAND; D.code = r->code;
+    if (r->kind == NAME) strcpy(D.text, line);
+    else { D.nval = 1; if (!(D.val[0] = strtoul(line, 0, 10))) return; }
+    if (enqueue()) { save(); say("It goes with your next orders. Press."); key(); }
 }
 
 /* ---- sealing and sending ------------------------------------------------------- */
@@ -1008,11 +1232,11 @@ static void seal(void)
 {
     static u8 i, *p; static u16 u;
     bar("Seal your orders");
-    mine();
+    mine(0);
     say("Coding...");
     env[0] = 1; env[1] = C.key[0]; env[2] = C.key[1];
     wp = env + 11;
-    p8(2); u = ++C.seq; p16(u); p8(C.nq);
+    p8(VERSION); p16(BUILD); u = ++C.seq; p16(u); p16(C.booknum); p8(C.nq);
     for (p = C.q, i = 0; i < C.nq; ++i) { memcpy(wp, p + 1, *p); wp += *p; p += *p + 1; }
     envlen = wp - env;
     mactag(); memcpy(env + 3, t, 8); ctr();
@@ -1025,7 +1249,7 @@ static void seal(void)
     beep(50, 10);
     at(1, 2, "Sealed. Your orders are on this disk", INK);
     at(1, 3, "as OUTBOX.", INK);
-    at(1, 5, "Email the disk to the server.", HOT);
+    at(1, 5, "Email the disk, or just that file.", HOT);
     say("Press a key."); key();
 }
 
@@ -1069,28 +1293,27 @@ static void reports(void)
 /* ---- names and the road -------------------------------------------------------------- */
 static void names(void)
 {
-    static u8 page, i, k, n, y, skip; static Mark *m;
-    static const char *const kinds[] = { "", "yours", "free", "rival", "depot", "", "", "glass" };
-    static const u8 kcol[] = { 0, LGREEN, INK, PINK, CYAN, HOT, HOT, PURPLE };
+    static u8 page, i, k, n, y, skip; static Mark *m; static const Rec *r;
     page = 0;
     for (;;) {
         bar("Names you know");
         at(1, 1, "place          is     souls food seen", GREEN);
         skip = page * 21; n = 0; y = 2;
-        for (k = 1; k < 8; ++k)
+        for (r = find('K', 0); r; r = find('K', r))
             for (i = 0; i < C.nmark; ++i) {
                 m = C.mark + i;
-                if (m->num || m->kind != k) continue;
+                if (m->num || m->kind != r->code) continue;
                 if (n++ < skip || y > 22) continue;
-                at(1, y, m->name, kcol[k]); at(16, y, k == M_FREE && !m->a ? (const char *)"?" : kinds[k], kcol[k]);
+                at(1, y, m->name, r->kind);
+                if (r->flags & P_DOUBT && !m->a) at(16, y, "?", r->kind); else atn(16, y, r->word, r->len, r->kind);
                 if (m->a) {
-                    if (k == M_DEPOT) num(30, y, m->a, INK); else num(23, y, m->a, INK);
-                    if (k == M_OWN) {
+                    num(r->flags & P_STORE ? 30 : 23, y, m->a, INK);
+                    if (r->flags & P_TENFOLD) {
                         if (m->b < 1000) num(29, y, m->b * 10, INK);
                         else { num(29, y, m->b / 100, INK); SCR[y * 40 + (m->b < 10000 ? 31 : 32)] = 11; }   /* 17k */
                     }
                     num(35, y, m->day, DIM);
-                } else at(23, y, k == M_RUIN ? "nobody" : "hearsay", DIM);
+                } else atn(23, y, (const char *)SHOW(r) + 1, *SHOW(r), DIM);
                 ++y;
             }
         foot("SPACE more  R who is on the road  Q");
@@ -1149,7 +1372,7 @@ static u8 codebook(u8 ondisk)               /* ondisk: a first disk brings its o
         C.unread = 0xFFFF; settled = 0;
     }                                                               /* else a new book for the same command */
     memcpy(C.key, nk, 16);
-    memcpy(C.magic, "LU3", 4);
+    memcpy(C.magic, "LU4", 4);
     makekeys();
     return save();
 }
@@ -1178,34 +1401,40 @@ static void title(void)
     at(10, 14, "p o s t   f i n e m", WHITE);
     at(3, 18, "One man. One day. Two days' bread.", LGREY);
     at(10, 21, "Looking for CAMPAIGN", DIM);
+    at(1, 24, BUILD_NAME, DIM);
 }
-static void pair(u8 x, u8 y, const char *s, u16 n) { at(x, y, s, INK); num(x + 9, y, n, WHITE); }
+/* the seat's books: numbers in two columns, then lines of text. The server
+ * chose the words; nothing here knows what they mean. 0: it did not all fit */
+static u8 books(u8 y, u8 last)
+{
+    static u8 *p, *end, x, n; static u32 v; static char b[10];
+    p = C.seatbook; end = p + C.books; x = 1;
+    top = 0; bottom = last; row = y; tx = wl = 0; spill = 0;
+    while (p < end) {
+        if (*p++ == 1) {
+            if (row >= last) return 0;
+            n = *p++; atn(x, row, (char *)p, n, INK); p += n;
+            v = 0; memcpy(&v, p, 3); p += 3;
+            ultoa(v, b, 10); at(x + 10, row, b, *p++ ? RED : WHITE);
+            if (x == 1) x = 21; else { x = 1; ++row; }
+        } else {
+            if (x != 1) { x = 1; ++row; }
+            ink = *p++; tx = 0;
+            p = (u8 *)unsqueeze(p); ++row;
+        }
+    }
+    ink = INK;
+    return !spill;
+}
 static void table(void)
 {
-    static u8 k; static u16 eat; static Mark *m; static u8 i, out_;
+    static u8 k, i, out_, more; static Mark *m;
     for (;;) {
         bar("LOGISTICA ULTIMA: post finem");
+        more = 0;
         if (C.serial) {
             at(1, 2, nameof(C.seat), HOT);
-            pair(1, 4, "souls", C.pop); pair(1, 5, "guards", C.guard); pair(1, 6, "walls", C.walls);
-            pair(20, 4, "scrap", C.scrap); pair(20, 5, "arms", C.arms); pair(20, 6, "horses", C.horses);
-            at(1, 7, "rations", INK); { static char b[12]; ultoa((u32)C.food10 * 10, b, 10); at(10, 7, b, WHITE); }
-            eat = C.pop + C.guard; eat = eat ? (u32)C.food10 * 10 / eat : 0;
-            pair(20, 7, "days", eat); if (eat < 20) COL[7 * 40 + 29] = COL[7 * 40 + 30] = RED;
-            at(1, 8, "hands: fields   scrap   arms   walls", DIM);
-            num(15, 8, C.work[0], INK); num(23, 8, C.work[1], INK); num(30, 8, C.work[2], INK); num(38, 8, C.work[3], INK);
-            top = 0; bottom = 25; row = 9; tx = wl = 0; ink = HOT;
-            for (i = 0; i <= NMAKE; ++i) if (C.guns[i] || C.rounds[i]) {
-                outn(C.guns[i]); out(' '); outs(makes[i]); outs(" guns "); outn(C.rounds[i]); outs(" rounds. ");
-            }
-            if (C.ships) outs(C.seat ? "A ship in harbour." : "Your ship.");
-            flushword(); if (row < 11) ++row; ++row; tx = 0; ink = CYAN;
-            outs("Renown "); outn(C.renown); outs(". You stand "); outn(C.rank); outs(" of "); outn(C.of); outs(".\n");
-            if (!C.amb) outs("You have no ambition.");
-            else if (C.amb == 1) { outs("Bread: "); outn(C.amb_now); outs(" souls fed of "); outn(C.amb_n); }
-            else if (C.amb == 2) { outs("Crown: "); outn(C.amb_now); outs(" places of "); outn(C.amb_n); }
-            else outs(C.amb == 3 ? "The long road is not yet walked." : "The throne is not yet yours.");
-            flushword(); ink = INK;
+            more = !books(4, 15);
         } else at(1, 2, "No reports yet. Fetch your first.", HOT);
         for (out_ = 0, i = 0, m = C.mark; i < C.nmark; ++i, ++m) if (m->num) ++out_;
         at(1, 15, "O  ORDERS", WHITE);
@@ -1216,15 +1445,20 @@ static void table(void)
         at(1, 19, "N  names you know, and the road", INK); if (out_) { num(34, 19, out_, INK); at(37, 19, "out", INK); }
         at(1, 20, "F  fetch reports from a disk", INK);
         at(1, 21, "C  change codebook", DIM);
+        if (newer) at(1, 23, "U  update the game", HOT);
+        if (more) at(1, 22, "B  the books in full", HOT);
         k = key();
         if (k == 'O') orders(); else if (k == 'R') reports(); else if (k == 'A') ambition();
         else if (k == 'N') names(); else if (k == 'F') fetch(); else if (k == 'C') codebook(0);
+        else if (k == 'U' && newer) update();
+        else if (k == 'B' && more) { bar(nameof(C.seat)); books(2, 24); foot("Press a key."); key(); }
     }
 }
 
 int main(void)
 {
     static u8 i; static const char *p;
+    msg = env;
     POKE(0xD020, 0); POKE(0xD021, 0);
     POKE(0x0291, 0x80);                     /* no font flipping with SHIFT + C= */
     font_on();

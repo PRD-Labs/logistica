@@ -5,7 +5,7 @@ import struct
 from pathlib import Path
 from . import rules as R
 
-VERSION = 2
+VERSION = 3
 SEND, WORK, RECALL, AMBITION, SPREAD, DEAL = range(1, 7)
 ACCEPT, END = 1, 2
 F_HORSE, F_BOAT, F_RIDER, F_SHIP, F_LEAD = 1, 2, 4, 8, 16
@@ -20,6 +20,14 @@ class BadOrder(ValueError):
     pass
 
 
+class Outdated(BadOrder):
+    """Orders from a game that speaks another version of all this."""
+    def __init__(self, client):
+        super().__init__("your game is an old one and we cannot read its orders any more. Install the new game from your report disk "
+                         "(press F, then Y) and write them again")
+        self.client = client
+
+
 def squeeze(text):
     b = text.encode("ascii", "replace")
     out, i = bytearray(), 0
@@ -30,7 +38,7 @@ def squeeze(text):
                 i += len(p)
                 break
         else:
-            out.append(b[i] if b[i] in (10,) or 32 <= b[i] < 127 else 63)
+            out.append(b[i] if b[i] in (1, 10) or 32 <= b[i] < 127 else 63)
             i += 1
     return bytes(out)
 
@@ -63,68 +71,139 @@ class Reader:
 
 
 # --- orders: client to server ---------------------------------------------
+# On the wire an order speaks the rulebook's language (book.py): items, steps
+# and commands by code. In here it is a plain dict the engine understands.
 
-def pack_steps(steps):
-    return bytes([len(steps)]) + b"".join(bytes([v]) + u16(a) + u16(n) for v, a, n in steps)
+_SEND, _BAND, _COMMAND = 1, 2, 3
 
 
-def pack_orders(seq, orders):
+def _items(items):
+    return bytes([len(items)]) + b"".join(bytes([i]) + u16(n) for i, n in items)
+
+
+def pack_orders(seq, orders, book=0, client=0):
     """Places are named by handle: the warlord's own number for them."""
-    out = bytearray([VERSION]) + u16(seq) + bytes([len(orders)])
+    from . import book as B
+    out = bytearray([VERSION]) + u16(client) + u16(seq) + u16(book) + bytes([len(orders)])
     for o in orders:
-        op = o["op"]
-        out += bytes([op, o.get("flags", 0)])
+        op, fl = o["op"], o.get("flags", 0)
+        items = [(i, 1) for f, i in ((F_RIDER, B.RIDER), (F_HORSE, B.HORSES), (F_BOAT, B.BOAT), (F_SHIP, B.SHIP), (F_LEAD, B.LEAD)) if fl & f]
+        if fl >> PACK_SHIFT:
+            items.append((B.PACK, 2 + (fl >> PACK_SHIFT)))
+        steps_ = []
+        for v, a, n in o.get("steps", ()):
+            if v in (R.OFFER, R.FOR) and good(a):
+                steps_.append((v, B.goods_item(*good(a)), n))
+                every = a >> 8 or every if v == R.FOR else a >> 8
+                if v == R.FOR and every:
+                    steps_.append((B.EVERY, 0, every))
+            else:
+                steps_.append((v, a, n))
+        steps_ = bytes([len(steps_)]) + b"".join(bytes([v]) + u16(a) + u16(n) for v, a, n in steps_)
         if op == SEND:
-            out += u16(o["origin"]) + u16(o["men"]) + u16(o.get("arms", 0)) + bytes([o.get("carts", 0)]) + \
-                u16(o.get("cargo", 0)) + u16(o.get("guns", 0)) + u16(o.get("rounds", 0)) + bytes([o.get("make", 0)]) + pstr(o.get("text", ""), R.LETTER) + pack_steps(o["steps"])
-        elif op == WORK:
-            out += u16(o["origin"]) + bytes(o["work"])
+            make = o.get("make", 0)
+            items += [(i, o[k]) for i, k in ((B.MEN, "men"), (B.ARMS, "arms"), (B.CARTS, "carts"), (B.FOOD, "cargo"),
+                                             (B.GUNS_OF + make if make else B.ANY_GUNS, "guns"),
+                                             (B.ROUNDS_OF + make if make else B.ANY_ROUNDS, "rounds")) if o.get(k)]
+            items += [(B.EXTRA + int(i), n) for i, n in o.get("stores", {}).items()]
+            out += bytes([_SEND]) + u16(o["origin"]) + _items(items) + pstr(o.get("text", ""), R.LETTER) + steps_
         elif op == RECALL:
-            out += bytes([o["num"]]) + pack_steps(o["steps"])
-        elif op == AMBITION:
-            out += bytes([o["kind"]]) + u16(o.get("n", 0)) + pstr(o.get("name", ""))
-        elif op == DEAL:
-            out += u16(o["id"]) + bytes([o["what"]])
+            out += bytes([_BAND, o["num"]]) + _items(items) + steps_
+        else:
+            code, values, name = {WORK: (B.WORK, o.get("work"), ""), SPREAD: (B.TELL, (), ""), AMBITION: (B.WISH + o.get("kind", 0), (o.get("n", 0),), o.get("name", "")),
+                                  DEAL: (B.ACCEPT if o.get("what") == ACCEPT else B.END, (o.get("id", 0),), "")}[op]
+            out += bytes([_COMMAND, code]) + u16(o.get("origin", 0)) + _items(items) + bytes([len(values)]) + b"".join(map(u16, values)) + pstr(name)
     return bytes(out)
 
 
 def unpack_orders(b):
+    """(number, the client's rulebook, [orders])"""
     r = Reader(b)
-    if r.num(1) != VERSION:
-        raise BadOrder("orders are in an unknown form")
-    seq, n = r.num(2), r.num(1)
-    out = []
-    for _ in range(n):
-        o = dict(op=r.num(1), flags=r.num(1))
-        op = o["op"]
-        if op == SEND:
-            o.update(origin=r.num(2), men=r.num(2), arms=r.num(2), carts=r.num(1), cargo=r.num(2),
-                     guns=r.num(2), rounds=r.num(2), make=r.num(1))
-            if o["make"] >= len(R.MAKES):
-                raise BadOrder("no such make of gun")
-            o["text"] = text(r)
-            o["steps"] = steps(r)
-        elif op == WORK:
-            o.update(origin=r.num(2), work=list(r.take(4)))
-            if sum(o["work"]) != 10:
+    version, client = r.num(1), r.num(2)        # these three bytes never change: see docs/PROTOCOL.md
+    if version != VERSION:
+        raise Outdated(client)
+    seq, book, n = r.num(2), r.num(2), r.num(1)
+    return seq, book, [_unpack(r) for _ in range(n)]
+
+
+def client(b):
+    """The build of the game that wrote these orders, whatever else they say."""
+    return Reader(b[1:]).num(2)
+
+
+def _unpack(r):
+    from . import book as B
+    shape = r.num(1)
+    if shape == _SEND:
+        o = dict(op=SEND, origin=r.num(2), men=1, arms=0, carts=0, cargo=0, iron={}, stores={})
+    elif shape == _BAND:
+        o = dict(op=RECALL, num=r.num(1))
+    elif shape == _COMMAND:
+        code = r.num(1)
+        o = dict(origin=r.num(2))
+    else:
+        raise BadOrder(f"unknown order {shape}")
+    o["flags"] = each = 0
+    for _ in range(r.num(1)):
+        i, n = r.num(1), r.num(2)
+        flag = {B.RIDER: F_RIDER, B.HORSES: F_HORSE, B.BOAT: F_BOAT, B.SHIP: F_SHIP, B.LEAD: F_LEAD}.get(i)
+        field = {B.MEN: "men", B.ARMS: "arms", B.CARTS: "carts", B.FOOD: "cargo"}.get(i)
+        g = (R.GUNS, 0) if i == B.ANY_GUNS else (R.ROUNDS, 0) if i == B.ANY_ROUNDS else B.item_goods(i)
+        if i == B.PACK:
+            o["flags"] |= (min(max(n, 2), 9) - 2) << PACK_SHIFT
+        elif flag:
+            o["flags"] |= flag
+        elif shape != _SEND:
+            raise BadOrder("only a party setting out can take things")
+        elif field:
+            o[field] = min(n, 255) if field == "carts" else n
+        elif i == B.RATIONS_EACH:
+            each = min(n, R.BACK_MAX)
+        elif g and g[0] in (R.GUNS, R.ROUNDS):      # make 0: whatever there is most of
+            o["iron"].setdefault(str(g[1]), [0, 0])[g[0] - R.GUNS] = n
+        elif g and g[0] > R.ROUNDS:
+            o["stores"][str(i - B.EXTRA)] = n
+        else:
+            raise BadOrder(f"nobody can take that ({i})")
+    if shape == _COMMAND:
+        values = [r.num(2) for _ in range(r.num(1))]
+        name, one = text(r), (values or [0])[0]
+        if code == B.WORK:
+            if len(values) != 4 or sum(values) != 10:
                 raise BadOrder("work shares must add up to ten")
-        elif op == RECALL:
-            o["num"] = r.num(1)
-            o["steps"] = steps(r)
-        elif op == AMBITION:
-            o.update(kind=r.num(1), n=r.num(2), name=text(r))
-        elif op == DEAL:
-            o.update(id=r.num(2), what=r.num(1))
-            if o["what"] not in (ACCEPT, END):
-                raise BadOrder("accept or end?")
-        elif op != SPREAD:
-            raise BadOrder(f"unknown order {op}")
-        out.append(o)
-    return seq, out
+            o.update(op=WORK, work=values)
+        elif code in (B.ACCEPT, B.END):
+            o.update(op=DEAL, id=one, what=ACCEPT if code == B.ACCEPT else END)
+        elif code == B.TELL:
+            o["op"] = SPREAD
+        elif B.WISH < code <= B.WISH + max(R.AMBITIONS):
+            o.update(op=AMBITION, kind=code - B.WISH, n=one, name=name)
+        else:
+            raise BadOrder(f"unknown command {code}")
+        return o
+    if shape == _SEND:
+        o["men"] = max(1, o["men"])
+        if each > R.BACK_LOAD:
+            o["cargo"] = min(65535, o["cargo"] + o["men"] * (each - R.BACK_LOAD))
+        o["text"] = text(r)
+    o["steps"] = steps(r)
+    return o
 
 
 def steps(r):
-    out = [[r.num(1), r.num(2), r.num(2)] for _ in range(r.num(1))]
+    from . import book as B
+    out = []
+    for _ in range(r.num(1)):
+        v, a, n = r.num(1), r.num(2), r.num(2)
+        if v == B.EVERY:
+            if len(out) < 2 or out[-2][0] != R.OFFER or not 1 <= n <= 255:
+                raise BadOrder("every how many days?")
+            out[-2][1] |= n << 8
+            continue
+        if v in (R.OFFER, R.FOR):
+            g = B.item_goods(a)
+            a = pack_good(*g) if g else 0
+        out.append([v, a, n])
     if not 0 < len(out) <= R.MAX_STEPS:
         raise BadOrder(f"a slip holds 1 to {R.MAX_STEPS} steps")
     if any(not R.GO <= v <= R.FOR or v == R.HEAD and not 1 <= a <= 8 for v, a, n in out):
@@ -143,7 +222,7 @@ def pack_good(kind, make=0, every=0):
 def good(a):
     """(kind, make) or None. Guns and rounds have a make, nothing else does."""
     kind, make = a & 15, a >> 4 & 15
-    if not R.FOOD <= kind <= R.ROUNDS or (kind >= R.GUNS) != (1 <= make < len(R.MAKES)):
+    if not R.FOOD <= kind <= R.ROUNDS + len(R.EXTRAS) or (kind in (R.GUNS, R.ROUNDS)) != (1 <= make < len(R.MAKES)):
         return None
     return kind, make
 
@@ -162,32 +241,48 @@ def pack_mark(m):
         u16(m.get("a", 0)) + u16(m.get("b", 0)) + pstr(m.get("name", ""))
 
 
-def pack_report(serial, day, ack, seat, marks, texts):
-    """seat: dict of the seat's books. Everything the warlord can see for free."""
-    s = seat
-    out = bytes([VERSION]) + u16(serial) + u16(day) + u16(ack) + u16(s["h"]) + \
-        u16(s["pop"]) + u16(s["food"] / 10) + u16(s["scrap"]) + u16(s["arms"]) + \
-        u16(s["horses"]) + u16(s["guard"]) + \
-        bytes([s["walls"], s["work_farm"], s["work_scav"], s["work_craft"], s["work_build"], min(s["ships"], 255), len(s["gear"])]) + \
-        b"".join(bytes([int(k)]) + u16(a) + u16(b) for k, (a, b) in sorted(s["gear"].items())) + \
-        u16(s["renown"]) + bytes([s["rank"], s["of"], s["amb_kind"]]) + u16(s["amb_n"]) + \
-        u16(s["amb_now"]) + bytes([len(marks)])
-    out += b"".join(pack_mark(m) for m in marks)
-    return out + bytes([len(texts)]) + b"".join(squeeze(t) + b"\0" for t in texts)
+PAIR, LINE = 1, 2               # the two things the seat's books are made of
+SEATBOOKS, MARKS, TEXTS = b"BMT"
+
+
+def _section(tag, data):
+    return bytes([tag]) + u16(len(data)) + data
+
+
+def pack_report(serial, day, ack, h, book, books, marks, texts):
+    """books: what the warlord can see for himself, ready to be shown, as
+    (label, number, alarm) or (line of text, colour). The client does not know
+    what any of it means. It skips sections it has never heard of."""
+    b = b""
+    for e in books:
+        e = bytes([PAIR]) + pstr(e[0], 9) + min(int(e[1]), 0xFFFFFF).to_bytes(3, "little") + bytes([e[2]]) if len(e) == 3 else \
+            bytes([LINE, e[1]]) + squeeze(e[0]) + b"\0"
+        if len(b) + len(e) <= R.SEAT_ROOM:
+            b += e
+    return bytes([VERSION]) + u16(serial) + u16(day) + u16(ack) + u16(h) + u16(book) + _section(SEATBOOKS, b) + \
+        _section(MARKS, b"".join(pack_mark(m) for m in marks)) + _section(TEXTS, b"".join(squeeze(t) + b"\0" for t in texts))
 
 
 def unpack_report(b):
-    """The Python twin of the C64's reader; used by tests and the test client."""
+    """The Python twin of the C64's reader; used by tests."""
     r = Reader(b)
     r.num(1)
-    d = dict(serial=r.num(2), day=r.num(2), ack=r.num(2))
-    d["seat"] = dict(h=r.num(2), pop=r.num(2), food=r.num(2) * 10, scrap=r.num(2), arms=r.num(2),
-                     horses=r.num(2), guard=r.num(2), walls=r.num(1), work=list(r.take(4)), ships=r.num(1),
-                     gear={r.num(1): [r.num(2), r.num(2)] for _ in range(r.num(1))},
-                     renown=r.num(2), rank=r.num(1), of=r.num(1), amb_kind=r.num(1),
-                     amb_n=r.num(2), amb_now=r.num(2))
-    d["marks"] = [dict(kind=r.num(1), num=r.num(1), h=r.num(2), day=r.num(2), a=r.num(2),
-                       b=r.num(2), name=r.take(r.num(1)).decode()) for _ in range(r.num(1))]
-    texts = r.b[r.i + 1:].split(b"\0")
-    d["texts"] = [unsqueeze(t) for t in texts[:r.b[r.i]]]
+    d = dict(serial=r.num(2), day=r.num(2), ack=r.num(2), h=r.num(2), book=r.num(2), books={}, lines=[], marks=[], texts=[])
+    while r.i < len(b):
+        tag = r.num(1)
+        s = Reader(r.take(r.num(2)))
+        while s.i < len(s.b):
+            if tag == SEATBOOKS and s.num(1) == PAIR:
+                label = s.take(s.num(1)).decode()
+                d["books"][label] = s.num(3)
+                s.num(1)
+            elif tag == MARKS:
+                d["marks"].append(dict(kind=s.num(1), num=s.num(1), h=s.num(2), day=s.num(2), a=s.num(2), b=s.num(2),
+                                       name=s.take(s.num(1)).decode()))
+            else:
+                if tag == SEATBOOKS:
+                    s.num(1)
+                end = s.b.index(b"\0", s.i)
+                d["lines" if tag == SEATBOOKS else "texts"].append(unsqueeze(s.take(end - s.i)))
+                s.num(1)
     return d

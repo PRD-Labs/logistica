@@ -14,7 +14,7 @@ import re
 M = 0xFFFFFFFF
 ALPHA = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"             # no I L O U
 VAL = {c: i for i, c in enumerate(ALPHA)} | {"O": 0, "I": 1, "L": 1}
-ORDERS, REPORT = 1, 2
+ORDERS, REPORT, RULEBOOK, UPDATE = 1, 2, 3, 4
 BEGIN, END = "+++ LOGISTICA ULTIMA", "+++ ENDS"
 
 
@@ -70,6 +70,18 @@ def seal(master, kind, wid, text):
     mac, enc = _keys(master)
     tag = _tag(mac, kind, wid, text)
     return bytes([kind]) + wid.to_bytes(2, "little") + tag + _ctr(enc, tag, text)
+
+
+def sign(master, kind, wid, text):
+    """Sealed but not coded: for things that are no secret, but must be ours."""
+    return bytes([kind]) + wid.to_bytes(2, "little") + _tag(_keys(master)[0], kind, wid, text) + text
+
+
+def signed(master, env):
+    kind, wid = peek(env)
+    if not hmac.compare_digest(_tag(_keys(master)[0], kind, wid, env[11:]), env[3:11]):
+        raise Garbled("not one of ours")
+    return env[11:]
 
 
 def peek(env):

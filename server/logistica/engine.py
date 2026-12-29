@@ -7,7 +7,7 @@ import math
 import random
 import re
 import secrets
-from . import cipher, grid as g, rules as R, wire as W
+from . import book, cipher, grid as g, rules as R, wire as W
 from .db import HERE, seed_guns
 from .path import Paths
 
@@ -171,7 +171,24 @@ class World:
     def load(self, p):
         """Everything on the carts that is not dinner."""
         g_ = p.get("goods")
-        return self.weight(p.get("gear") or {}, max(1, p["men"])) + (g_["n"] * R.GOODS_WEIGHT[g_["kind"]] if g_ else 0)
+        return self.weight(p.get("gear") or {}, max(1, p["men"])) + (g_["n"] * R.goods_weight(g_["kind"]) if g_ else 0) + \
+            sum(n * R.EXTRAS[int(i)]["weight"] for i, n in (p.get("stores") or {}).items())
+
+    @staticmethod
+    def mix(a, b, sign=1):
+        """Add simple stores b to a. Nothing is ever left at zero."""
+        for k, n in b.items():
+            a[k] = a.get(k, 0) + int(n) * sign
+            if a[k] <= 0:
+                del a[k]
+        return a
+
+    @staticmethod
+    def list_stores(stores):
+        return ", ".join(f"{n} {R.EXTRAS[int(k)]['name']}" for k, n in sorted(stores.items()))
+
+    def list_all(self, p):
+        return ", ".join(t for t in (self.list_guns(p["gear"]), self.list_stores(p["stores"])) if t)
 
     @staticmethod
     def list_guns(gear):
@@ -213,8 +230,8 @@ class World:
             t = (f"{p['name']} holds. {number(p['pop'], 'souls')}, {number(p['food'], 'rations')} "
                  f"({int(p['food'] / need)} days), {int(p['scrap'])} scrap, {int(p['arms'])} arms, "
                  f"{p['horses']} horses, {p['guard']} guards, walls {p['walls']}.")
-            if p["gear"]:
-                t += f" {self.list_guns(p['gear'])}."
+            if p["gear"] or p["stores"]:
+                t += f" {self.list_all(p)}."
             for sh in self.ships_at(p["id"]):
                 t += f" The {sh['name']} lies in the harbour, and she floats."
             return t + (f" They have been hungry {number(p['hungry'], 'days')}." if p["hungry"] else "")
@@ -268,7 +285,7 @@ class World:
             return None
         p = dict(owner=wid, num=self.free_num(wid) if wid else 0, kind=kind, plan=[], pc=0, men=1, arms=0,
                  carts=0, food=0.0, scrap=0.0, mounted=False, target_party=None, orders=None, letter=None,
-                 pack=R.BACK_LOAD, gear={}, ship=None, belief=None, hops=0, route=None, goods=None,
+                 pack=R.BACK_LOAD, gear={}, stores={}, ship=None, belief=None, hops=0, route=None, goods=None,
                  halted=None, leg="out", until_day=0, due=None)
         p.update(kw)
         p.update(boat=boat, origin=origin, cell=origin, target=target, path=path, sent=self.day)
@@ -276,8 +293,8 @@ class World:
         if p["due"] is None:
             one = self.estimate(path, self.speed(p), p["food"] / max(1, p["men"]), boat)
             p["due"] = self.day + (one if p["leg"] == "back" else 2 * one)
-        plan, gear = p["plan"], p["gear"]
-        p["plan"], p["gear"] = json.dumps(plan), json.dumps(gear)
+        plan, gear, stores = p["plan"], p["gear"], p["stores"]
+        p["plan"], p["gear"], p["stores"] = json.dumps(plan), json.dumps(gear), json.dumps(stores)
         if p["orders"] is not None:
             p["orders"] = json.dumps(p["orders"])
         goods = p["goods"]
@@ -285,7 +302,7 @@ class World:
         cols = list(p)
         p["id"] = self.one(f"INSERT INTO party ({','.join(cols)}) VALUES ({','.join(['%s'] * len(cols))}) "
                            "RETURNING id", *p.values())["id"]
-        p.update(step=0, progress=0.0, hunger=0, plan=plan, gear=gear, goods=goods)
+        p.update(step=0, progress=0.0, hunger=0, plan=plan, gear=gear, stores=stores, goods=goods)
         return p
 
     def courier(self, wid, origin, target, rider=False, pack=R.BACK_LOAD, **kw):
@@ -335,10 +352,10 @@ class World:
 
     def save(self, p):
         self.x("UPDATE party SET men=%s,arms=%s,carts=%s,food=%s,scrap=%s,mounted=%s,cell=%s,target=%s,path=%s,"
-               "step=%s,progress=%s,leg=%s,hunger=%s,until_day=%s,plan=%s,pc=%s,leg_from=%s,boat=%s,ship=%s,gear=%s,belief=%s,hops=%s,due=%s,halted=%s,goods=%s,orders=%s WHERE id=%s",
+               "step=%s,progress=%s,leg=%s,hunger=%s,until_day=%s,plan=%s,pc=%s,leg_from=%s,boat=%s,ship=%s,gear=%s,stores=%s,belief=%s,hops=%s,due=%s,halted=%s,goods=%s,orders=%s WHERE id=%s",
                p["men"], p["arms"], p["carts"], p["food"], p["scrap"], p["mounted"], p["cell"], p["target"],
                p["path"], p["step"], p["progress"], p["leg"], p["hunger"], p["until_day"],
-               json.dumps(p["plan"]), p["pc"], p["leg_from"], p["boat"], p["ship"], json.dumps(p["gear"]),
+               json.dumps(p["plan"]), p["pc"], p["leg_from"], p["boat"], p["ship"], json.dumps(p["gear"]), json.dumps(p["stores"]),
                p["belief"], p["hops"], p["due"], p["halted"], json.dumps(p["goods"]) if p["goods"] else None,
                json.dumps(p["orders"]) if isinstance(p["orders"], (list, dict)) else p["orders"], p["id"])
 
@@ -558,6 +575,7 @@ class World:
                 win["scrap"] += lose["scrap"]
                 win["arms"] = min(win["men"], win["arms"] + lose["arms"] // 2)
                 self.pool(win["gear"], lose["gear"])
+                self.mix(win["stores"], lose["stores"])
                 if lose["goods"]:
                     self.unload(win, lose["goods"])
                 self.lighten(win)
@@ -658,7 +676,7 @@ class World:
         verb = p["plan"][p["pc"]][0]
         t, m = self.survey(p["cell"], p["owner"])
         if verb == R.DIG:
-            t = f"We dug for {self.day - p['leg_from']} days and have {int(p['scrap'])} scrap" + (f", and {self.list_guns(p['gear'])}" if p["gear"] else "") + "."
+            t = f"We dug for {self.day - p['leg_from']} days and have {int(p['scrap'])} scrap" + (f", and {self.list_all(p)}" if self.list_all(p) else "") + "."
         elif verb == R.HOLD:
             t = f"We held the road {self.day - p['leg_from']} days. {number(p['men'], 'men')} fit. {t}"
         self.tell(p, f"Day {self.day}. {t}", m)
@@ -739,10 +757,11 @@ class World:
         """The party becomes townsfolk again, or guards."""
         if p["goods"]:
             self.stock_add(pl["id"], p["goods"], 1)
-        gear = self.pool(self.place(pl["id"])["gear"], p["gear"])
+        now = self.place(pl["id"])
+        gear, stores = self.pool(now["gear"], p["gear"]), self.mix(now["stores"], p["stores"])
         self.x(f"UPDATE place SET {'guard=guard' if guard else 'pop=pop'}+%s, arms=arms+%s, food=food+%s, scrap=scrap+%s, "
-               "horses=horses+%s, gear=%s WHERE id=%s", p["men"], p["arms"], p["food"],
-               p["scrap"] + p["carts"] * R.CART_SCRAP, p["men"] if p["mounted"] else 0, json.dumps(gear), pl["id"])
+               "horses=horses+%s, gear=%s, stores=%s WHERE id=%s", p["men"], p["arms"], p["food"],
+               p["scrap"] + p["carts"] * R.CART_SCRAP, p["men"] if p["mounted"] else 0, json.dumps(gear), json.dumps(stores), pl["id"])
 
     def take_seat(self, wid, cell):
         """The warlord is under this roof from today. Only this roof knows it."""
@@ -1039,6 +1058,12 @@ class World:
             left = self.place(pl["id"])["gear"]                 # half the guns they can find
             took = {k: [v[0] // 2, v[1] // 2] for k, v in left.items()}
             self.pool(p["gear"], took)
+            bags = pl["stores"]                                 # and half of anything else worth having
+            room = p["men"] * R.BACK_LOAD + p["carts"] * R.CART_LOAD
+            for k in sorted(bags):
+                n = int(min(bags[k] // 2, max(0, room - self.load(p)) / R.EXTRAS[int(k)]["weight"]))
+                self.mix(p["stores"], {k: n}), self.mix(bags, {k: n}, -1)
+            self.x("UPDATE place SET stores=%s WHERE id=%s", json.dumps(bags), pl["id"])
             self.lighten(p)
             p["food"] = min(p["food"], self.capacity(p))
             self.x("UPDATE place SET food=food-%s, scrap=scrap-%s, gear=%s WHERE id=%s", loot, sc,
@@ -1047,7 +1072,7 @@ class World:
             self.send_news(pl["owner"], pl["id"], f"Day {self.day}. Men of {self.warlord(wid)['name']} hit {pl['name']}. "
                                                   f"{int(loot)} rations gone.")
         self.tell(p, f"Day {self.day}. {pl['name']}: " + (
-            f"we have {int(loot)} rations and {int(p['scrap'])} scrap" + (f", {self.list_guns(p['gear'])}" if p["gear"] else "") if won else "they were ready for us")
+            f"we have {int(loot)} rations and {int(p['scrap'])} scrap" + (f", {self.list_all(p)}" if self.list_all(p) else "") if won else "they were ready for us")
             + f". {p['men']} of {before} still walking.", [self.mark_place(self.place(pl["id"]), wid)])
 
     def garrison(self, p, pl, guard=True):
@@ -1089,13 +1114,14 @@ class World:
         self.tell(p, f"Day {self.day}. We have the {free[0]['name']}.")
 
     def do_arm(self, p, n):
-        """Hand every gun and cartridge to a town of yours."""
+        """Hand every gun, cartridge and simple store to a town of yours."""
         pl = self.place(p["cell"])
         if not pl or pl["owner"] != p["owner"]:
             return self.tell(p, f"Day {self.day}. This is no place to leave guns. We kept them.")
-        what = self.list_guns(p["gear"]) or "nothing"
-        self.x("UPDATE place SET gear=%s WHERE id=%s", json.dumps(self.pool(pl["gear"], p["gear"])), pl["id"])
-        p["gear"] = {}
+        what = self.list_all(p) or "nothing"
+        self.x("UPDATE place SET gear=%s, stores=%s WHERE id=%s", json.dumps(self.pool(pl["gear"], p["gear"])),
+               json.dumps(self.mix(pl["stores"], p["stores"])), pl["id"])
+        p["gear"], p["stores"] = {}, {}
         self.tell(p, f"Day {self.day}. We left {what} at {pl['name']}.")
 
     def scavenging(self, p):
@@ -1107,6 +1133,10 @@ class World:
             n = p["men"] * R.GUN_FIND * ruin["per100"] / 100
             n = int(n) + (self.rng.random() < n % 1)
             self.pool(p["gear"], {str(ruin["make"]): [n, n * self.rng.randint(10, 80)]})
+            for i, e in enumerate(R.EXTRAS):
+                n = p["men"] * e.get("dig", 0)
+                n = min(int(n) + (self.rng.random() < n % 1), max(0, int((p["men"] * 5 + p["carts"] * 40 - self.load(p)) / e["weight"])))
+                self.mix(p["stores"], {str(i): n})
             self.lighten(p)
 
     def do_settle(self, p, n):
@@ -1116,10 +1146,10 @@ class World:
                                 f"It takes {R.SETTLE_MIN} people and empty ground.")
         name = "".join(ch for ch in (p["letter"] or "").upper() if ch.isalnum() or ch in " -")[:14].strip()
         name = name or f"CAMP {p['num']}"
-        self.x("INSERT INTO place (id,name,kind,owner,pop,food,scrap,arms,horses,last_word,belief,gear) "
-               "VALUES (%s,%s,'camp',%s,%s,%s,%s,%s,%s,%s,%s,%s)", p["cell"], name, wid, p["men"], p["food"],
+        self.x("INSERT INTO place (id,name,kind,owner,pop,food,scrap,arms,horses,last_word,belief,gear,stores) "
+               "VALUES (%s,%s,'camp',%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)", p["cell"], name, wid, p["men"], p["food"],
                p["scrap"] + p["carts"] * R.CART_SCRAP, p["arms"], p["men"] if p["mounted"] else 0, self.day, p["belief"],
-               json.dumps(p["gear"]))
+               json.dumps(p["gear"]), json.dumps(p["stores"]))
         pl = self.place(p["cell"])
         self.log(f"{name} founded", wid)
         self.hand_over(p, pl, f"Day {self.day}. We raised {name}. " + self.describe(pl, wid))
@@ -1127,7 +1157,7 @@ class World:
     # -- trade -------------------------------------------------------------
     @staticmethod
     def say_goods(kind, make, n):
-        return f"{int(n)} {R.MAKES[make].capitalize() + ' ' if make else ''}{R.GOODS[kind]}"
+        return f"{int(n)} {R.MAKES[make].capitalize() + ' ' if make else ''}{R.goods_name(kind)}"
 
     def bargain(self, r, giver):
         """The terms, said to one side or the other."""
@@ -1143,6 +1173,8 @@ class World:
             return int(max(0, pl["food"] - (pl["pop"] + pl["guard"]) * R.KEEP_DAYS))
         if kind in (R.SCRAP, R.ARMS):
             return int(pl["scrap" if kind == R.SCRAP else "arms"])
+        if kind > R.ROUNDS:
+            return pl["stores"].get(str(kind - R.ROUNDS - 1), 0)
         return pl["gear"].get(str(make), [0, 0])[kind - R.GUNS]
 
     def stock_add(self, cell, goods, sign):
@@ -1150,6 +1182,8 @@ class World:
         if k in (R.GUNS, R.ROUNDS):
             gear = self.pool(self.place(cell)["gear"], {str(goods["make"]): [n, 0] if k == R.GUNS else [0, n]})
             self.x("UPDATE place SET gear=%s WHERE id=%s", json.dumps(gear), cell)
+        elif k > R.ROUNDS:
+            self.x("UPDATE place SET stores=%s WHERE id=%s", json.dumps(self.mix(self.place(cell)["stores"], {str(k - R.ROUNDS - 1): n})), cell)
         else:
             self.x(f"UPDATE place SET {['', 'food', 'scrap', 'arms'][k]}={['', 'food', 'scrap', 'arms'][k]}+%s WHERE id=%s", n, cell)
 
@@ -1158,6 +1192,8 @@ class World:
         k, n = goods["kind"], int(goods["n"])
         if k in (R.GUNS, R.ROUNDS):
             self.pool(p["gear"], {str(goods["make"]): [n, 0] if k == R.GUNS else [0, n]})
+        elif k > R.ROUNDS:
+            self.mix(p["stores"], {str(k - R.ROUNDS - 1): n})
         else:
             p[["", "food", "scrap", "arms"][k]] += n
 
@@ -1239,7 +1275,7 @@ class World:
         n = min(r["give_n"], self.stock(pl, r["give"], r["give_make"]))
         h = self.one("SELECT h FROM known WHERE warlord=%s AND cell=%s", r["a"], r["b_town"])
         path = self.paths.find(pl["id"], r["b_town"], 0) or self.paths.find(pl["id"], r["b_town"], 1)
-        heavy = max(n * R.GOODS_WEIGHT[r["give"]], r["want_n"] * R.GOODS_WEIGHT[r["want"]] * n / r["give_n"])
+        heavy = max(n * R.goods_weight(r["give"]), r["want_n"] * R.goods_weight(r["want"]) * n / r["give_n"])
         days = self.paths.cost(path, 1) / R.SPEED_CART if path else 0
         # each cart needs a man, and the men must eat out and back
         carts = max(1, math.ceil((heavy + 4 * days) / max(5, R.CART_LOAD - 2 * days)))
@@ -1361,7 +1397,15 @@ class World:
         arms = min(o["arms"], men, int(pl["arms"]))
         mounted = bool(o["flags"] & W.F_HORSE and pl["horses"] >= men and not carts)
         gear, note = self.issue(pl, o, men, carts)
-        iron = self.weight(gear, men)
+        bags, spare = {}, max(0, carts * R.CART_LOAD + men * (R.BACK_MAX - R.BACK_LOAD) - self.weight(gear, men))
+        for i, n in sorted(o["stores"].items()):
+            e, have = R.EXTRAS[int(i)], pl["stores"].get(i, 0)
+            got = int(min(n, have, spare / e["weight"]))
+            spare -= got * e["weight"]
+            self.mix(bags, {i: got})
+            if got < n:
+                note += f" They took only {got} {e['name']}: " + ("it is all there was." if got == have else "it is all they could carry.")
+        iron = self.load(dict(gear=gear, men=men, stores=bags))
         room = max(0, carts * R.CART_LOAD - iron)
         extra = min(o["cargo"], room + men * (R.BACK_MAX - R.BACK_LOAD))        # carts first, then backs
         food = min(pl["food"], men * R.BACK_LOAD + extra)
@@ -1373,20 +1417,20 @@ class World:
             if goes and plan[-1][0] != R.RETURN:
                 own = self.one("SELECT 1 FROM known WHERE warlord=%s AND cell=%s AND ours", wid, goes[-1])
                 belief = goes[-1] if own else belief
-        due = self.guess(wid, pl["id"], plan, dict(men=men, carts=carts, mounted=mounted, food=food, ship=ship, gear=gear))
+        due = self.guess(wid, pl["id"], plan, dict(men=men, carts=carts, mounted=mounted, food=food, ship=ship, gear=gear, stores=bags))
         p = self.launch(wid, "band", pl["id"], path[-1], path=path, halted=halted, boat=boat, plan=plan, men=men, arms=arms,
                         carts=carts, food=food, mounted=mounted, letter=o["text"] or None, due=due,
-                        gear=gear, ship=ship, belief=belief, pack=pack)
+                        gear=gear, stores=bags, ship=ship, belief=belief, pack=pack)
         self.x("UPDATE place SET pop=pop-%s, guard=guard-%s, arms=arms-%s, food=food-%s, scrap=scrap-%s, horses=horses-%s "
                "WHERE id=%s", men - from_guard, from_guard, arms, food, carts * R.CART_SCRAP,
                men if mounted else 0, pl["id"])
-        self.x("UPDATE place SET gear=%s WHERE id=%s",
-               json.dumps(self.pool(pl["gear"], {k: [-v[0], -v[1]] for k, v in gear.items()})), pl["id"])
+        self.x("UPDATE place SET gear=%s, stores=%s WHERE id=%s",
+               json.dumps(self.pool(pl["gear"], {k: [-v[0], -v[1]] for k, v in gear.items()})), json.dumps(self.mix(pl["stores"], bags, -1)), pl["id"])
         if ship:
             self.x("UPDATE ship SET crew=%s WHERE id=%s", p["id"], ship)
             note += f" They have the {free[0]['name']}."
-        if gear:
-            note += f" They carry {self.list_guns(gear)}."
+        if gear or bags:
+            note += f" They carry {self.list_all(dict(gear=gear, stores=bags))}."
         if lead:
             self.x("UPDATE warlord SET party=%s, rally=%s WHERE id=%s", p["id"], belief, wid)
             self.x("UPDATE place SET belief=%s WHERE id=%s", belief, pl["id"])
@@ -1410,19 +1454,22 @@ class World:
         return text
 
     def issue(self, pl, o, men, carts):
-        """Hand out guns and cartridges of one make. Returns (gear, what to say)."""
-        if not o["guns"] and not o["rounds"]:
+        """Hand out guns and cartridges. Returns (gear, what to say)."""
+        want = {k: list(v) for k, v in o["iron"].items() if v != [0, 0]}
+        if not want:
             return {}, ""
-        k = str(o["make"]) if o["make"] else \
-            max(pl["gear"], key=lambda k: (min(pl["gear"][k][0], pl["gear"][k][1] // R.ROUNDS_A_FIGHT), pl["gear"][k][0]), default=None)
-        have = pl["gear"].get(k, [0, 0]) if k else [0, 0]
-        got = {k: [min(o["guns"], have[0]), min(o["rounds"], have[1])]} if k else {}
-        self.lighten(crew := dict(men=men, carts=carts, gear=got, cell=pl["id"]))
+        have = pl["gear"]
+        if "0" in want:                                 # he does not mind which make: the one we can best use
+            g_, r = want.pop("0")
+            k = max(have, key=lambda k: (min(have[k][0], have[k][1] // R.ROUNDS_A_FIGHT), have[k][0]), default="1")
+            v = want.setdefault(k, [0, 0])
+            want[k] = [v[0] + g_, v[1] + r]
+        could = {k: [min(n, m) for n, m in zip(v, have.get(k, [0, 0]))] for k, v in want.items()}
+        self.lighten(crew := dict(men=men, carts=carts, gear={k: list(v) for k, v in could.items()}, cell=pl["id"]))
         got, note = crew["gear"], ""
-        v = got.get(k, [0, 0])
-        if v[0] < o["guns"] or v[1] < o["rounds"]:
+        if any(got.get(k, [0, 0]) != v for k, v in want.items()):
             note = " That is fewer guns or rounds than you asked for: " + (
-                "it is all they could carry." if v[0] < min(o["guns"], have[0]) or v[1] < min(o["rounds"], have[1])
+                "it is all they could carry." if any(got.get(k, [0, 0]) != v for k, v in could.items())
                 else f"there were no more of that make at {pl['name']}.")
         return got, note
 
@@ -1772,6 +1819,31 @@ class World:
                   [self.mark_place(pl, wid)] + [dict(self.mark_place(a, wid), a=0, b=0) for a in around])
         return self.warlord(wid)
 
+    def books(self, w, seat, rank, of):
+        """The seat's books as the warlord will see them. The C64 shows this
+        and understands none of it, so anything may be added here."""
+        eat = max(1, seat["pop"] + seat["guard"])
+        days = int(seat["food"] / eat)
+        home = seat["id"] is not None
+        out = [("souls" if home else "men", seat["pop"], 0), ("scrap", seat["scrap"], 0),
+               ("guards", seat["guard"], 0), ("arms", seat["arms"], 0), ("walls", seat["walls"], 0), ("horses", seat["horses"], 0)]
+        if not home:
+            out = [e for e in out if e[0] not in ("guards", "walls")]
+        out += [("rations", seat["food"], 0), ("days", days, int(days < (20 if home else 3)))]
+        out += [(R.EXTRAS[int(i)]["name"], n, 0) for i, n in sorted(seat["stores"].items())]
+        dim, hot, cyan = 11, 7, 3
+        if home:
+            out.append((f"fields {seat['work_farm']}, scrap {seat['work_scav']}, arms {seat['work_craft']}, walls {seat['work_build']}", dim))
+        iron = [f"{n} {R.MAKES[int(k)].capitalize()} guns, {m} rounds." for k, (n, m) in sorted(seat["gear"].items())]
+        if seat["ships"]:
+            iron.append("A ship in harbour." if home else "Your ship.")
+        if iron:
+            out.append((" ".join(iron), hot))
+        now = self.progress(w)
+        wish = {0: "You have no ambition.", R.BREAD: f"Bread: {now} souls fed of {w['amb_n']}.", R.CROWN: f"Crown: {now} places of {w['amb_n']}.",
+                R.ROAD: "The long road is not yet walked.", R.THRONE: "The throne is not yet yours."}[w["amb_kind"]]
+        return out + [(f"Renown {w['renown']}. You stand {rank} of {of}. {wish}", cyan)]
+
     # -- the satchel -------------------------------------------------------
     def satchels(self, w):
         """Pack everything that reached the warlord into coded messages. The
@@ -1779,7 +1851,7 @@ class World:
         rows = self.q("SELECT * FROM report WHERE warlord=%s AND delivered IS NOT NULL AND NOT mailed ORDER BY seen, id", w["id"])
         lead = self.party(w["party"]) if w["party"] else None
         if lead:                                        # on the road the books are what is around the fire
-            seat = dict(id=None, pop=lead["men"], food=lead["food"], scrap=lead["scrap"], arms=lead["arms"], gear=lead["gear"],
+            seat = dict(id=None, pop=lead["men"], food=lead["food"], scrap=lead["scrap"], arms=lead["arms"], gear=lead["gear"], stores=lead["stores"],
                         horses=lead["men"] if lead["mounted"] else 0, guard=0, walls=0, work_farm=0, work_scav=0,
                         work_craft=0, work_build=0, ships=int(bool(lead["ship"])))
         else:
@@ -1788,13 +1860,13 @@ class World:
         rank = self.one("SELECT count(*) c FROM warlord WHERE alive AND renown>%s", w["renown"])["c"] + 1
         of = self.one("SELECT count(*) c FROM warlord WHERE alive")["c"]
         num = {k["cell"]: k["h"] for k in self.q("SELECT cell, h FROM known WHERE warlord=%s", w["id"])}
-        books = dict(seat, h=num.get(seat["id"], 0), renown=w["renown"], rank=min(rank, 255), of=min(of, 255), amb_kind=w["amb_kind"],
-                     amb_n=w["amb_n"], amb_now=self.progress(w))
-        out, marks, texts, size = [], [], [], 0
+        h = num.get(seat["id"], 0)
+        shown, edition = self.books(w, seat, rank, of), book.number()
+        out, marks, texts, size = [], [dict(self.mark_place(seat, w["id"]), h=h)] if not lead else [], [], 0
 
         def flush():
             w["serial"] += 1
-            out.append(W.pack_report(w["serial"] & 0xFFFF, self.day, w["last_seq"], books, marks, texts))
+            out.append(W.pack_report(w["serial"] & 0xFFFF, self.day, w["last_seq"], h, edition, shown, marks, texts))
             self.x("INSERT INTO payload VALUES (%s,%s,%s,%s)", w["id"], w["serial"], self.day, out[-1])
         for r in rows:
             ms = [dict(m, h=num.get(m.get("cell"), 0)) for m in r["marks"] if m["kind"] < 98]

@@ -1,17 +1,23 @@
 # Copyright (C) 2026 phaedra042
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""What goes between the server and a player: a .d64 disk, both ways.
+"""What goes between the server and a player: a .d64 disk, or its files.
 
   the first disk   the game, CODEBOOK and INBOX. LOAD"*",8 and RUN.
-  a report disk    INBOX
+  a report disk    INBOX: reports, and the rulebook if his C64 needs it.
+                   UPDATE 1, 2...: the current game, if his is older
   an order disk    the player's own disk, with the OUTBOX his machine wrote
+
+Somebody with a real C64 cannot do much with an image. His first disk is made
+for him; after that he gets the files of the report disk as they are, for his
+machine to save, and may send his OUTBOX the same way.
 
 Text on a disk is PETSCII. Everything the server writes there is in capitals
 and digits, which PETSCII and ASCII share, with a carriage return ending each
 line. What comes back is read whichever way it was saved.
 """
+import re
 from pathlib import Path
-from . import cipher
+from . import book, cipher, rules as R
 from .d64 import D64
 
 GAME = Path(__file__).resolve().parents[2] / "build/logistica.d64"
@@ -43,8 +49,14 @@ def looks_like(name, data):
     return (name or "").lower().endswith(".d64") or len(data) in SIZES
 
 
+def is_outbox(data):
+    return len(data) < 100_000 and "+++ LOGISTICA" in from_petscii(data)
+
+
 def outbox(data):
-    """The coded orders on a player's disk, as text."""
+    """The coded orders on a player's disk, or in the OUTBOX itself, as text."""
+    if is_outbox(data):
+        return from_petscii(data)
     try:
         got = D64(data[:174848]).read("OUTBOX")
     except (ValueError, IndexError) as e:
@@ -60,29 +72,61 @@ def _mark(n):
     return a[n // len(a) % len(a)] + a[n % len(a)]
 
 
-def make(db, w, first, last, starter=False):
-    """A disk holding satchels first..last. starter: with the game and the codebook."""
+def game():
+    """(build, file name, program): the game as players should have it."""
+    if not GAME.exists():
+        raise FileNotFoundError(f"{GAME} is missing: run make")
+    disk = D64(GAME.read_bytes())
+    name = [n for n in PROGRAMS if disk.read(n)][-1]
+    program = disk.read(name)
+    return int(re.search(rb"build (\d{1,5})\0", program)[1]), name, program
+
+
+def updates(w):
+    """The current game in parts that an old one can check and install. The
+    layout is for ever: any game, however old, must be able to read it."""
+    build, name, program = game()
+    size = R.UPDATE_ROOM - 40
+    parts = [program[i:i + size] for i in range(0, len(program), size)]
+    return [cipher.sign(bytes(w["key"]), cipher.UPDATE, w["id"], b"\1" + build.to_bytes(2, "little") + bytes([n, len(parts), len(name)]) +
+                        name.encode() + part) for n, part in enumerate(parts, 1)]
+
+
+def files(db, w, first, last, starter=False):
+    """[(name, bytes)]: what a C64 will read, holding satchels first..last."""
     rows = db.execute("SELECT * FROM payload WHERE warlord=%s AND serial BETWEEN %s AND %s ORDER BY serial", (w["id"], first, last)).fetchall()
     texts, size = [], 0
+    rules = b""
+    if starter or w["book"] != book.number():   # his C64 has not shown that it knows the current rules
+        rules = to_petscii(cipher.armour(cipher.seal(bytes(w["key"]), cipher.RULEBOOK, w["id"], book.message())))
+        size = len(rules)
     for r in reversed(rows):                    # if they will not all fit, the oldest go
         t = to_petscii(cipher.wrap(w, r["plain"]))
         size += len(t)
         if size > ROOM:
             break
         texts.insert(0, t)
-    day = rows[-1]["day"] if rows else 0
+    out = [("INBOX", rules + b"".join(texts))] if texts else []
+    if not starter and (w["client"] or 0) < game()[0]:
+        out += [(f"UPDATE {n}", part) for n, part in enumerate(updates(w), 1)]
+    return out
+
+
+def make(db, w, first, last, starter=False):
+    """The same on a disk. starter: with the game and the codebook."""
+    r = db.execute("SELECT day FROM payload WHERE warlord=%s AND serial=%s", (w["id"], last)).fetchone()
+    day = r["day"] if r else 0
     d = D64(name=f"LU {w['name']}"[:16] if starter else f"REPORTS DAY {day}", did=_mark(w["id"] * 37 + last * 5 + starter))
     if starter:
-        if not GAME.exists():
-            raise FileNotFoundError(f"{GAME} is missing: run make")
-        game = D64(GAME.read_bytes())
+        game()
+        ours = D64(GAME.read_bytes())
         for name in PROGRAMS:
-            program = game.read(name)
+            program = ours.read(name)
             if program:                         # built without the splash, there is only the one
                 d.write(name, program, "prg")
         d.write("CODEBOOK", to_petscii(cipher.codebook(w["id"], bytes(w["key"])) + "\n"))
-    if texts:
-        d.write("INBOX", b"".join(texts))
+    for name, data in files(db, w, first, last, starter):
+        d.write(name, data)
     return bytes(d.d)
 
 
