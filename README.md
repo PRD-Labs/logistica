@@ -13,7 +13,8 @@ you what they saw. Nothing else ever tells you anything.
 |---|---|
 | `docs/MANUAL.md` | how to play; give this to players |
 | `docs/PROTOCOL.md` | the coded message, byte by byte |
-| `server/logistica/rules.py` | every number you might want to tune |
+| `python -m logistica config` | change the numbers of one game |
+| `server/logistica/rules.py` | the standard value of every number |
 | `server/logistica/book.py` | what the C64 is told about the rules |
 | `build/logistica.d64` | the game disk |
 
@@ -94,6 +95,26 @@ newcomer is told the name of his nearest rival, the town, and roughly which way 
 lies. Players already seated do not move. The spacing is `PLAYTEST_APART` in
 `rules.py`. Turn it off before a real game.
 
+## Settings for one game
+
+    python -m logistica config
+
+is a menu of the numbers worth changing: farms and their crews, horses, feed, wagons,
+carts, wood, food, guns, ships, and what a new warlord starts with. Pick one, type a
+value, and `S` saves. The same from a script:
+
+    python -m logistica config list horse
+    python -m logistica config set WAGON_LOAD 300 HORSE_EATS 4
+    python -m logistica config reset WAGON_LOAD
+    python -m logistica config export hard.json
+    python -m logistica newworld --wipe --config hard.json
+
+Settings are kept in that game's database, so two games can differ. They count from the
+next turn. A few, marked `[new worlds only]`, matter only when a world is made. `--wipe`
+takes the settings with it: export them first to keep them. Values outside a sane range
+are refused. To put another number from `rules.py` in the menu, add a line to `TABLE` in
+`settings.py`.
+
 ## Changing the game
 
 **Rules, words and resources need no new client.** The C64 is sent a rulebook with
@@ -105,7 +126,7 @@ A simple resource, one that is only found, carried, looted and traded, is one li
 
     EXTRAS = [dict(name="medicine", weight=.2, start=5, dig=.05)]
 
-One that *does* something, as food feeds people, also needs its rule written in
+At most eight. One that *does* something, as food feeds people, also needs its rule written in
 `engine.py`. Adding to the end of `EXTRAS` is safe in the middle of a war. Removing or
 reordering is not, and towns get their starting stock only when a world is made.
 
@@ -191,6 +212,9 @@ player.** Git ignores that file, to keep it out of the repository.
 Guns per head: Small Arms Survey, *Civilian Firearms Holdings, 2017*, in
 `data/guns.csv`, scaled by `OLD_WORLD_LEFT` in `rules.py`. The six makes follow
 continents and are invented.
+
+Forest has regrown over half the farmland where the climate allows it: `FIELDS_LEFT` in
+`mapmaker.py`.
 
 Towns, lakes and wetlands: Natural Earth (public domain). Relief: ETOPO, NOAA
 (public domain). Climate: Koeppen-Geiger map by Rubel, Brugger, Haslinger and

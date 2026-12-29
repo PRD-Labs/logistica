@@ -30,7 +30,7 @@ Everything past that is logistics.
 
 Forest, hills and marsh take half as long again or twice as long; mountains
 two and a half times. A handcart holds 40 rations and slows the party to seven
-tenths. Horses double the pace. Armies starve faster than they fight.
+tenths. There is never more than one cart to a person. Riders go at double the pace. Armies starve faster than they fight.
 
 ## Orders
 
@@ -50,21 +50,22 @@ Press `O`, then `N`, and write a slip, one step on each line:
 | `DROP n` | bury rations as a depot, or unload them at your own town. No number: everything they can spare |
 | `TALK`, `GIVE n` | ask a free town to join you, with a gift or without. Hungry towns are cheaper |
 | `STORM` | take the place. Win and they stay as its garrison |
-| `RAID` | take its food and scrap and keep walking |
+| `RAID` | take what you can carry, and keep walking |
 | `HOLD n` | hold the road against everyone. At your own town, join its guard for good |
-| `DIG n` | dig for scrap. Best on glass, where it also kills people |
+| `DIG n` | search the glass for guns and rounds. It kills people |
+| `CUT n` | cut wood, in a forest or beside one |
 | `SETTLE` name | found a town. Needs 40 people and empty ground |
 | `BOARD` | take over a ship lying where they stand |
-| `ARM` | hand all their guns and rounds to a town of yours |
+| `ARM` | hand all their guns, rounds and wood to a town of yours |
 | `RETURN` | come home. They do this anyway at the end of a slip |
 
 Who goes: `TAKE 20 MEN 10 ARMS 5 CARTS 200 FOOD`, `TAKE HORSES`, `TAKE BOAT`,
-`TAKE SHIP`, `TAKE 10 GUNS 500 ROUNDS`. With nothing said, it is one man on foot.
+`TAKE SHIP`, `TAKE 100 WOOD`, `TAKE 10 GUNS 500 ROUNDS`. With nothing said, it is one man on foot.
 
 Other slips:
 
 * `FROM BRNO` sends people from another town of yours.
-* `WORK 6 2 1 1` sets a town's hands, in tenths, to fields, scrap, arms, walls.
+* `WORK 6 1 1 1 1` sets a town's hands, in tenths, to fields, feed, wood, arms, walls.
 * `BAND 12`, then steps, gives new orders to people already out.
 * `LEAD`, on any slip from your seat, means you go with them.
 * `TELL ALL` sends a man to every town and band to say where you are.
@@ -86,6 +87,9 @@ One slip can lay a road:
 
 When you are done, `S` seals the slips and writes them on your disk as `OUTBOX`.
 Email the disk to the server, or just the file `OUTBOX`.
+
+The numbers in this manual are the usual ones. Your umpire may have changed some for
+your game; `HELP` shows what your own machine has been told.
 
 ## Letters
 
@@ -114,7 +118,7 @@ Two warlords can strike a bargain, once or as a standing route:
     EVERY 30 DAYS
     RETURN
 
-You can offer food, scrap, arms, guns and rounds. Leave out `EVERY` to trade once.
+You can offer food, feed, horses, wood, arms, guns and rounds. Leave out `EVERY` to trade once.
 Add `SAY` lines if you want to explain yourself. The offer is made from the town
 the slip leaves from, and gets a number.
 
@@ -127,6 +131,51 @@ told again. They hand over the goods, load what is owed and walk home.
   back. The steward sends another; after three lost in a row he stops.
 * No steward trades away his last fifteen days of food. Then you get less.
 * `END 3` stops it, from either side, once word gets to the right town.
+
+## Wood and carts
+
+Wood comes from forest and nowhere else. The forests have grown a good deal since the
+end, but there are countries with none.
+
+A town in a forest cuts two a day for every hand you set to it, and a town one march
+from a forest cuts one. Anywhere else they cut nothing, and you must send woodcutters out or
+trade. Reports say where the forest lies.
+
+| | wood |
+|---|---|
+| a cart | 20 |
+| a wagon | 60 |
+| a raft, for each person on it | 5 |
+| a spear | 1 |
+| the next level of walls | 300, then 600, then 900.. |
+
+One wood weighs as much as one ration, so a cart carries 40. `TAKE 5 CARTS` uses the
+carts you have and builds the rest. Carts that come home are kept.
+
+## Farms
+
+In a town of yours the hands you set to `FIELDS` grow rations and the hands you set to
+`FEED` grow animal feed. They work on farms. One man alone on a farm gets little out of it;
+each one more makes the rest more use, up to ten. Your steward fills one farm before he
+opens the next. There are only so many farms round a town, depending on the land, and hands
+beyond that stand idle. Free towns grow no feed.
+
+## Horses
+
+`TAKE HORSES` means everybody rides, at double pace. It needs a horse each and nothing on
+wheels.
+
+`TAKE 2 WAGONS` takes two horses for each. A wagon holds 240, against 40 for a cart, and
+goes at a full walking pace. Each needs somebody to drive it. If the wagons are not there
+your steward builds them, 60 wood apiece.
+
+A horse eats five feed a day. On steppe and farmland it eats grass instead, except in deep
+winter. In forest, hills or desert it eats what you brought: four days' feed is always
+packed if you have it, and `TAKE 200 FEED` puts more on the wagons. With nothing to eat
+horses slow to half pace, and after three days they start to die. Wagons without horses
+are left by the road, with everything the others cannot carry.
+
+Horses breed slowly in a town that feeds them. Hungry men eat them.
 
 ## Guns
 
@@ -145,7 +194,7 @@ the steward hands out whichever he has most use of.
 
 ## Ships
 
-`TAKE BOAT` means a raft. Anybody can build one in three days. It keeps to the
+`TAKE BOAT` means a raft. Anybody with the wood can build one in three days. It keeps to the
 shore and will cross a strait, never a sea.
 
 There are 40 real ships in the world and there will never be more. If one lies in

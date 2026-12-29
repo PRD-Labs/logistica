@@ -136,6 +136,6 @@ static const char phrases[]=
 "un\001"
 "il\001"
 ;
-#define BUILD 7
-#define BUILD_NAME "build 7"
+#define BUILD 8
+#define BUILD_NAME "build 8"
 #define UPDATE_ROOM 16400U

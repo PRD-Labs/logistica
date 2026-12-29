@@ -38,7 +38,33 @@ BACK_MAX = 10                   # you can carry more, but
 BACK_DRAG = .05                 # each day's food past two costs this much of your pace, until it is eaten
 HORSE_FREE = 6                  # a rider's horse takes this many before it slows
 CART_LOAD = 40                  # rations on a handcart
-CART_SCRAP = 4
+
+# Horses. A wagon goes at a walk however much is on it.
+WAGON_LOAD, WAGON_WOOD, WAGON_TEAM = 240, 60, 2     # holds; takes to build; horses to pull it
+SPEED_WAGON = 10
+HORSE_EATS = 5                  # animal feed a day, where there is no grass
+HORSE_BAG = 4                   # days of feed a horse carries for itself
+HORSE_LASTS = 3                 # days it goes on with nothing to eat, at half pace. Then they start to die
+HORSE_MEAT = 100                # rations on one
+HORSE_BREED = .15               # foals a year for each horse, in a town that feeds them
+GRASSLAND = (STEPPE, FARM)
+GRASS_SEASON = .5               # how far into winter the grass lasts: 0, always; 1, only the summer half
+
+# Farms, in a town that has a warlord. The steward fills one before he opens the next.
+FARM_WORKERS = 10               # the most that are any use on one
+FARM_FIRST = .4                 # how well one works alone, against the same man in a full crew
+FEED_YIELD = .75                # feed grown by a man who would have grown one ration
+FARMS = dict(STEPPE=30, FARMLAND=45, FOREST=25, JUNGLE=25, HILLS=25, MOUNTAIN=12, DESERT=15, TUNDRA=12, ICE=2, MARSH=20)
+JOBS = ("farm", "feed", "wood", "craft", "build")
+CART_WOOD = 20                  # to build one. There is never more than one to a person
+RAFT_WOOD = 5                   # a head
+
+# Wood comes from forest and nowhere else.
+WOODED = (FOREST, JUNGLE)
+CUT_IN, CUT_BY = 2, 1           # wood a man cuts in a day: with the trees at his door, or a march away
+WOOD_KEPT = 5                   # a town stops cutting when it has this much a head
+WALL_WOOD = 300                 # for the first level; twice that for the second, and so on
+ARMS_WOOD = 1
 
 # What the old world left. Guns per head are the real figures for each country
 # (data/guns.csv) times this. Nobody can make another.
@@ -69,19 +95,22 @@ GRUMBLE_AT, BREAK_AT = 30, 60   # days without word from the warlord
 
 # the verbs of an order slip; each step is (verb, a, n)
 GO, HEAD, WAIT, DROP, TALK, STORM, RAID, HOLD, DIG, SETTLE, RETURN, BOARD, ARM, OFFER, FOR = range(1, 16)
+CUT = 17
 TRADE = 16                      # stewards write this one; players cannot
-VERBS = ["", "GO", "HEAD", "WAIT", "DROP", "TALK", "STORM", "RAID", "HOLD", "DIG", "SETTLE", "RETURN", "BOARD", "ARM", "OFFER", "FOR", "TRADE"]
+VERBS = ["", "GO", "HEAD", "WAIT", "DROP", "TALK", "STORM", "RAID", "HOLD", "DIG", "SETTLE", "RETURN", "BOARD", "ARM", "OFFER", "FOR", "TRADE", "CUT"]
 MAX_STEPS = 12
 SETTLE_MIN = 40
 LETTER = 160                    # letters are short: paper is Old World too
 
-FOOD, SCRAP, ARMS, GUNS, ROUNDS = range(1, 6)
-GOODS = ["", "rations", "scrap", "arms", "guns", "rounds"]
-GOODS_WEIGHT = [0, 1, 1, 1, 4, 1 / 50]     # in rations; the last two match GUN_WEIGHT and ROUNDS_PER_RATION
+FOOD, WOOD, ARMS, GUNS, ROUNDS, FEED, HERD = range(1, 8)
+FIRST_EXTRA = 8
+COLUMN = {FOOD: "food", WOOD: "wood", ARMS: "arms", FEED: "feed", HERD: "horses"}
+GOODS = ["", "rations", "wood", "arms", "guns", "rounds", "animal feed", "horses"]
+GOODS_WEIGHT = [0, 1, 1, 1, 4, 1 / 50, 1, 0]     # in rations; guns and rounds match GUN_WEIGHT and ROUNDS_PER_RATION. Horses walk
 
 # Resources that need no rules of their own: they lie in towns, are carried,
 # dug up, looted, delivered and traded. Add one here and nothing else changes:
-# the C64 learns of it from the rulebook. At most ten.
+# the C64 learns of it from the rulebook. At most eight.
 #   name    one word, 9 letters at most
 #   weight  in rations. A cart holds 40
 #   start   how many a town begins with for every 100 people
@@ -100,12 +129,12 @@ AMBITIONS = {BREAD: "BREAD", CROWN: "CROWN", ROAD: "THE LONG ROAD", THRONE: "THR
 
 PLAYTEST_APART = (3, 6)          # marches between neighbouring warlords while the playtest setting is on
 
-START = dict(pop=420, food=9000, scrap=140, arms=60, horses=8, walls=1)
+START = dict(pop=420, food=9000, wood=300, carts=5, arms=60, horses=8, feed=600, walls=1)
 
 
 def goods_name(kind):
-    return GOODS[kind] if kind <= ROUNDS else EXTRAS[kind - ROUNDS - 1]["name"]
+    return GOODS[kind] if kind < FIRST_EXTRA else EXTRAS[kind - FIRST_EXTRA]["name"]
 
 
 def goods_weight(kind):
-    return GOODS_WEIGHT[kind] if kind <= ROUNDS else EXTRAS[kind - ROUNDS - 1]["weight"]
+    return GOODS_WEIGHT[kind] if kind < FIRST_EXTRA else EXTRAS[kind - FIRST_EXTRA]["weight"]

@@ -22,6 +22,8 @@ Image.MAX_IMAGE_PIXELS = None
 geo = Path(sys.argv[1])
 SEA, STEPPE, FARM, FOREST, JUNGLE, HILL, MOUNT, DESERT, TUNDRA, ICE, MARSH, GLASS = range(12)
 
+REGROWN = float(os.environ.get("FIELDS_LEFT", .5))    # the share of old farmland still open
+
 import kgcpy
 kg = np.array(Image.open(Path(kgcpy.__file__).parent / "kmz_int_reshape.png"))
 H, W = kg.shape
@@ -82,6 +84,11 @@ base[np.isin(clim, [7, 8])] = DESERT
 temperate = ((clim >= 9) & (clim <= 29)) & ~np.isin(clim, [11, 14, 17, 20, 21, 24, 25, 28, 29])
 base[(clim >= 9) & (clim <= 29) & ~(temperate & settled)] = FOREST
 base[np.isin(clim, [1, 2, 3, 4]) & settled & (votes[:, 1:5].sum(1) > 0)] = FARM
+# Nobody has farmed most of this for a long time. Where the climate grows trees,
+# they have come back, thickest away from the towns that are left.
+grown = (base == FARM) & (np.isin(clim, [1, 2]) | temperate)
+FIELDS = np.random.default_rng(11).random(g.NCELLS)
+base[grown & (FIELDS > REGROWN)] = np.where(np.isin(clim, [1, 2]), JUNGLE, FOREST)[grown & (FIELDS > REGROWN)]
 base[clim == 31] = TUNDRA
 base[(rel > 650) & (base != ICE)] = HILL
 base[(rel > 1500) | (elev > 3800)] = MOUNT
@@ -111,6 +118,7 @@ for pop, n, la, lo_, ctry in towns:
         glass.append((c, n, pop, ctry)); terr[c] = GLASS
     else:
         living.append((c, n, pop, ctry))
+        if grown[c] and terr[c] in (FOREST, JUNGLE): terr[c] = FARM       # but the people who are left kept their own fields
 # no two towns within a day of each other, biggest first
 keep = []
 occupied = set(c for c, *_ in glass)

@@ -102,7 +102,7 @@ def pack_orders(seq, orders, book=0, client=0):
         steps_ = bytes([len(steps_)]) + b"".join(bytes([v]) + u16(a) + u16(n) for v, a, n in steps_)
         if op == SEND:
             make = o.get("make", 0)
-            items += [(i, o[k]) for i, k in ((B.MEN, "men"), (B.ARMS, "arms"), (B.CARTS, "carts"), (B.FOOD, "cargo"),
+            items += [(i, o[k]) for i, k in ((B.MEN, "men"), (B.ARMS, "arms"), (B.CARTS, "carts"), (B.FOOD, "cargo"), (B.WOOD, "wood"), (B.FEED, "feed"), (B.WAGONS, "wagons"),
                                              (B.GUNS_OF + make if make else B.ANY_GUNS, "guns"),
                                              (B.ROUNDS_OF + make if make else B.ANY_ROUNDS, "rounds")) if o.get(k)]
             items += [(B.EXTRA + int(i), n) for i, n in o.get("stores", {}).items()]
@@ -135,7 +135,7 @@ def _unpack(r):
     from . import book as B
     shape = r.num(1)
     if shape == _SEND:
-        o = dict(op=SEND, origin=r.num(2), men=1, arms=0, carts=0, cargo=0, iron={}, stores={})
+        o = dict(op=SEND, origin=r.num(2), men=1, arms=0, carts=0, cargo=0, wood=0, feed=0, wagons=0, iron={}, stores={})
     elif shape == _BAND:
         o = dict(op=RECALL, num=r.num(1))
     elif shape == _COMMAND:
@@ -147,7 +147,7 @@ def _unpack(r):
     for _ in range(r.num(1)):
         i, n = r.num(1), r.num(2)
         flag = {B.RIDER: F_RIDER, B.HORSES: F_HORSE, B.BOAT: F_BOAT, B.SHIP: F_SHIP, B.LEAD: F_LEAD}.get(i)
-        field = {B.MEN: "men", B.ARMS: "arms", B.CARTS: "carts", B.FOOD: "cargo"}.get(i)
+        field = {B.MEN: "men", B.ARMS: "arms", B.CARTS: "carts", B.FOOD: "cargo", B.WOOD: "wood", B.FEED: "feed", B.WAGONS: "wagons"}.get(i)
         g = (R.GUNS, 0) if i == B.ANY_GUNS else (R.ROUNDS, 0) if i == B.ANY_ROUNDS else B.item_goods(i)
         if i == B.PACK:
             o["flags"] |= (min(max(n, 2), 9) - 2) << PACK_SHIFT
@@ -161,7 +161,7 @@ def _unpack(r):
             each = min(n, R.BACK_MAX)
         elif g and g[0] in (R.GUNS, R.ROUNDS):      # make 0: whatever there is most of
             o["iron"].setdefault(str(g[1]), [0, 0])[g[0] - R.GUNS] = n
-        elif g and g[0] > R.ROUNDS:
+        elif g and g[0] >= R.FIRST_EXTRA:
             o["stores"][str(i - B.EXTRA)] = n
         else:
             raise BadOrder(f"nobody can take that ({i})")
@@ -169,7 +169,7 @@ def _unpack(r):
         values = [r.num(2) for _ in range(r.num(1))]
         name, one = text(r), (values or [0])[0]
         if code == B.WORK:
-            if len(values) != 4 or sum(values) != 10:
+            if len(values) != len(R.JOBS) or sum(values) != 10:
                 raise BadOrder("work shares must add up to ten")
             o.update(op=WORK, work=values)
         elif code in (B.ACCEPT, B.END):
@@ -206,7 +206,7 @@ def steps(r):
         out.append([v, a, n])
     if not 0 < len(out) <= R.MAX_STEPS:
         raise BadOrder(f"a slip holds 1 to {R.MAX_STEPS} steps")
-    if any(not R.GO <= v <= R.FOR or v == R.HEAD and not 1 <= a <= 8 for v, a, n in out):
+    if any(not (R.GO <= v <= R.FOR or v == R.CUT) or v == R.HEAD and not 1 <= a <= 8 for v, a, n in out):
         raise BadOrder("a step makes no sense")
     for i, (v, a, n) in enumerate(out):
         pair = v == R.OFFER and i + 1 < len(out) and out[i + 1][0] == R.FOR or v == R.FOR and i and out[i - 1][0] == R.OFFER
@@ -222,7 +222,7 @@ def pack_good(kind, make=0, every=0):
 def good(a):
     """(kind, make) or None. Guns and rounds have a make, nothing else does."""
     kind, make = a & 15, a >> 4 & 15
-    if not R.FOOD <= kind <= R.ROUNDS + len(R.EXTRAS) or (kind in (R.GUNS, R.ROUNDS)) != (1 <= make < len(R.MAKES)):
+    if not R.FOOD <= kind < R.FIRST_EXTRA + len(R.EXTRAS) or (kind in (R.GUNS, R.ROUNDS)) != (1 <= make < len(R.MAKES)):
         return None
     return kind, make
 

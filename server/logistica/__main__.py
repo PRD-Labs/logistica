@@ -2,11 +2,20 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """python -m logistica COMMAND
 
-  newworld [--wipe] [--seed N] [--playtest [TOWN]]     --wipe ends the old war for good
+  newworld [--wipe] [--seed N] [--playtest [TOWN]] [--config FILE]
+                        --wipe ends the old war for good, and its settings with it.
+                        --config: start from settings saved by config export
                         make the world in an empty database
   playtest on [TOWN]    from now on, seat every new player a few days' walk from
                         the others (the first one near TOWN)
   playtest off          back to spreading them out
+  config                change the numbers of this game, from a menu
+  config list [WORD]    show them, or only those with WORD in them
+  config set NAME VALUE [NAME VALUE]...
+  config reset NAME...|--all
+  config export FILE    save what differs from the standard rules
+  config import FILE
+
   mail                  read the post, answer JOINs, send what is waiting
   turn [--days N] [--payloads DIR]
                         one turn: read the post, pass a day, pack and send every
@@ -40,8 +49,9 @@
   chronicle [N]         the last N things that really happened
 """
 import argparse
+import json
 import os
-from . import disks, mail, manual, players
+from . import disks, mail, manual, players, settings
 from .db import connect, create_world
 from .engine import World
 from .rules import QUIET_AFTER
@@ -116,6 +126,38 @@ def set_playtest(db, town):
           "playtest on: new players start close together" + (f", near {town}" if town else ""))
 
 
+def config(db, o):
+    if not db.execute("SELECT to_regclass('setting') t").fetchone()["t"]:
+        raise settings.Bad("there is no world yet. Run newworld first")
+    if o.act is None:
+        return settings.menu(db)
+    if o.act == "list":
+        for g, rows in settings.TABLE.items():
+            show = [r[0] for r in rows if not o.word or o.word.lower() in (r[0] + " " + r[4] + " " + g).lower()]
+            if show:
+                print(f"\n{g}\n" + "\n".join("  " + settings.line(n) for n in show))
+        return
+    if o.act == "export":
+        with open(o.file, "x") as f:
+            json.dump(settings.changed(), f, indent=2)
+        return print(o.file, "holds", len(settings.changed()), "settings")
+    if o.act == "import":
+        pairs = settings.read_file(o.file)
+    elif o.act == "reset":
+        if not o.name and not o.all:
+            raise settings.Bad("name them, or say --all")
+        pairs = [(n, settings.STANDARD[n]) for n in (settings.changed() if o.all else map(settings.find, o.name))]
+    else:
+        if len(o.pair) % 2:
+            raise settings.Bad("give a name and a value")
+        pairs = list(zip(o.pair[::2], o.pair[1::2]))
+    was = {settings.find(n): settings.now(settings.find(n)) for n, _ in pairs}
+    done = settings.change(db, pairs)
+    db.commit()
+    for n, v in done:
+        print(f"{n}: {was[n]:g} -> {v:g}" + ("   (counts when a new world is made)" if settings.ROWS[n][6] else ""))
+
+
 def waiting(db):
     return db.execute("SELECT count(*) n FROM outbox WHERE sent IS NULL").fetchone()["n"]
 
@@ -182,8 +224,13 @@ def player(db, o):
 def main():
     ap = argparse.ArgumentParser(prog="logistica", description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True, metavar="COMMAND")
-    a = sub.add_parser("newworld"); a.add_argument("--seed", type=int); a.add_argument("--wipe", action="store_true")
+    a = sub.add_parser("newworld"); a.add_argument("--seed", type=int); a.add_argument("--wipe", action="store_true"); a.add_argument("--config", metavar="FILE")
     a.add_argument("--playtest", nargs="?", const="", metavar="TOWN")
+    act = sub.add_parser("config").add_subparsers(dest="act", metavar="ACTION")
+    act.add_parser("list").add_argument("word", nargs="?")
+    act.add_parser("set").add_argument("pair", nargs="+", metavar="NAME VALUE")
+    a = act.add_parser("reset"); a.add_argument("name", nargs="*"); a.add_argument("--all", action="store_true")
+    act.add_parser("export").add_argument("file"); act.add_parser("import").add_argument("file")
     a = sub.add_parser("playtest"); a.add_argument("state", choices=["on", "off"]); a.add_argument("town", nargs="?", default="")
     sub.add_parser("mail")
     a = sub.add_parser("turn"); a.add_argument("--days", type=int, default=1)
@@ -206,15 +253,32 @@ def main():
     a = sub.add_parser("chronicle"); a.add_argument("n", type=int, nargs="?", default=30)
     o = ap.parse_args()
     db = connect()
-    if o.cmd in ("mail", "turn", "player", "manual"):
+    if o.cmd in ("mail", "turn", "player", "manual", "config") and (o.cmd != "config" or o.act not in (None, "list", "export")):
         # cron jobs queue up behind each other: never two at once, whatever the
         # crontab says. Held until this process ends.
         db.execute("SELECT pg_advisory_lock(1946)")
         db.commit()
+    settings.load(db)
     if o.cmd == "newworld":
+        try:
+            lost, pairs = settings.changed(), settings.read_file(o.config) if o.config else []
+            settings.change_now(pairs)
+        except settings.Bad as e:
+            raise SystemExit(str(e))
         print("the world is made; seed", create_world(db, o.seed, o.wipe))
+        settings.change(db, pairs)
+        db.commit()
+        if pairs:
+            print("settings:", ", ".join(f"{n} {v:g}" for n, v in settings.changed().items()) or "all standard")
+        elif lost and o.wipe:
+            print("the last game had its own settings, and this one is back to the standard rules")
         if o.playtest is not None:
             set_playtest(db, o.playtest)
+    elif o.cmd == "config":
+        try:
+            config(db, o)
+        except (settings.Bad, OSError) as e:
+            raise SystemExit(str(e))
     elif o.cmd == "playtest":
         set_playtest(db, o.town if o.state == "on" else None)
     elif o.cmd == "mail":

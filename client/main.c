@@ -1466,7 +1466,11 @@ int main(void)
     cbm_open(15, dev, 15, "");
     for (p = phrases, i = 0; i < NPHRASE; ++i) { phr[i] = p - phrases; while (*p != 1) ++p; ++p; }
     title();
-    if (!load()) {
+    i = load();
+    wipe(21, 22); at(14, 21, "Press a key", HOT);
+    POKE(198, 0);                           /* not one left over from the splash */
+    key();
+    if (!i) {
         if (codebook(1)) takein();
         else while (!codebook(0)) {}
     }

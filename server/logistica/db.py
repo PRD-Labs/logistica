@@ -48,16 +48,32 @@ def create_world(db, seed=None, wipe=False):
         cur.executemany("INSERT INTO ruin VALUES (%s,%s,%s,%s)",
                         [(int(r["cell"]), r["name"], *guns[r["country"]]) for r in rows if r["kind"] == "glass"])
         rows = [r for r in rows if r["kind"] == "town"]
-        with cur.copy("COPY place (id,name,kind,pop,food,scrap,arms,horses,walls,guard,ruin,per100,make,gear,stores) FROM STDIN") as cp:
+        with cur.copy("COPY place (id,name,kind,pop,food,wood,arms,horses,walls,guard,per100,make,gear,stores,carts,timber,pasture,work_farm,work_wood,work_build) FROM STDIN") as cp:
             for r in rows:
+                cut = timber(lambda c: terr[c], int(r["cell"]))
                 pop = int(rng.uniform(60, 160) + 55 * max(0, math.log10(int(r["oldpop"]) + 1) - 2))
                 cp.write_row((int(r["cell"]), r["name"], "town", pop, pop * rng.randint(15, 50),
-                              rng.randint(0, 40), int(pop * rng.uniform(.03, .1)), rng.choice([0, 0, 2, 4, 9]),
-                              rng.choice([0, 0, 0, 1, 1, 2]), 0, int(100 + int(r["oldpop"]) ** .5),
-                              *guns[r["country"]], json.dumps(seed_guns(rng, pop, *guns[r["country"]])), json.dumps(seed_stores(rng, pop))))
+                              rng.randint(0, 200) if cut else rng.randint(0, 30), int(pop * rng.uniform(.03, .1)), rng.choice([0, 0, 2, 4, 9]),
+                              rng.choice([0, 0, 0, 1, 1, 2]), 0, *guns[r["country"]], json.dumps(seed_guns(rng, pop, *guns[r["country"]])), json.dumps(seed_stores(rng, pop)), rng.randint(0, 3),
+                              cut, pasture(lambda c: terr[c], int(r["cell"])), *((7, 1, 1) if cut else (8, 0, 1))))
         cur.executemany("INSERT INTO ship (id,name,cell) VALUES (%s,%s,%s)", seed_ships(rng, terr, rows))
     db.commit()
     return seed
+
+
+def timber(terrain, cell):
+    """Wood a man can cut in a day from this spot."""
+    return R.CUT_IN if terrain(cell) in R.WOODED else R.CUT_BY if any(terrain(k) in R.WOODED for k, _ in g.neighbours(cell)) else 0
+
+
+def pasture(terrain, cell):
+    return any(terrain(k) in R.GRASSLAND for k in [cell] + [k for k, _ in g.neighbours(cell)])
+
+
+def economy_numbers(day):
+    """What economy.sql wants to know."""
+    return dict(day=day, kept=R.WOOD_KEPT, wall=R.WALL_WOOD, arms=R.ARMS_WOOD, farms=[int(R.FARMS.get(t[0], 0)) for t in R.TERRAIN],
+                crew=R.FARM_WORKERS, first=R.FARM_FIRST, feed=R.FEED_YIELD, eats=R.HORSE_EATS, breed=R.HORSE_BREED, grass=R.GRASS_SEASON)
 
 
 def seed_guns(rng, people, per100, make):

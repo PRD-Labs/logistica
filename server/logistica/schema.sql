@@ -2,6 +2,7 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 -- Logistica Ultima: post finem. The state of the world. All of it.
 CREATE TABLE meta (k text PRIMARY KEY, v text NOT NULL);
+CREATE TABLE setting (k text PRIMARY KEY, v double precision NOT NULL);     -- this game's own numbers: see settings.py
 
 CREATE TABLE terrain (
   id smallint PRIMARY KEY, name text, cost real, farm real, wild real, forage real, hazard real);
@@ -31,18 +32,21 @@ CREATE UNIQUE INDEX one_living_warlord_per_address ON warlord (lower(email)) WHE
 CREATE TABLE place (
   id int PRIMARY KEY REFERENCES cell, name text NOT NULL, kind text NOT NULL,   -- town, camp
   owner int REFERENCES warlord,
-  pop double precision NOT NULL, food double precision NOT NULL, scrap double precision NOT NULL DEFAULT 0, arms double precision NOT NULL DEFAULT 0,
-  horses int NOT NULL DEFAULT 0, walls int NOT NULL DEFAULT 0, guard int NOT NULL DEFAULT 0,
-  ruin double precision NOT NULL DEFAULT 0, works double precision NOT NULL DEFAULT 0,
-  work_farm int NOT NULL DEFAULT 8, work_scav int NOT NULL DEFAULT 1,
+  pop double precision NOT NULL, food double precision NOT NULL, wood double precision NOT NULL DEFAULT 0, arms double precision NOT NULL DEFAULT 0,
+  carts int NOT NULL DEFAULT 0, timber real NOT NULL DEFAULT 0,     -- wood a man can cut in a day; 0: no forest within a march
+  horses double precision NOT NULL DEFAULT 0, feed double precision NOT NULL DEFAULT 0, wagons int NOT NULL DEFAULT 0,
+  pasture boolean NOT NULL DEFAULT false,                          -- grass within a march
+  walls int NOT NULL DEFAULT 0, guard int NOT NULL DEFAULT 0,
+  works double precision NOT NULL DEFAULT 0,
+  work_farm int NOT NULL DEFAULT 7, work_feed int NOT NULL DEFAULT 1, work_wood int NOT NULL DEFAULT 1,
   work_craft int NOT NULL DEFAULT 0, work_build int NOT NULL DEFAULT 1,
   gear jsonb NOT NULL DEFAULT '{}',      -- {make: [guns, rounds]}
   stores jsonb NOT NULL DEFAULT '{}',    -- {number in rules.EXTRAS: how many}
   per100 real NOT NULL DEFAULT 0, make int NOT NULL DEFAULT 1,
   belief int,                            -- where the steward THINKS the warlord is
   last_word int NOT NULL DEFAULT 0, hungry int NOT NULL DEFAULT 0,
-  CHECK (work_farm + work_scav + work_craft + work_build = 10),
-  CHECK (pop >= 0 AND food >= 0 AND scrap >= 0 AND arms >= 0 AND horses >= 0 AND guard >= 0));
+  CHECK (work_farm + work_feed + work_wood + work_craft + work_build = 10),
+  CHECK (pop >= 0 AND food >= 0 AND wood >= 0 AND arms >= 0 AND carts >= 0 AND horses >= 0 AND feed >= 0 AND wagons >= 0 AND guard >= 0));
 CREATE INDEX ON place (owner);
 
 CREATE TABLE depot (                     -- food buried by the road
@@ -56,7 +60,9 @@ CREATE TABLE party (                     -- everyone on the road
   kind text NOT NULL,                    -- courier, band, raiders
   plan jsonb NOT NULL DEFAULT '[]', pc int NOT NULL DEFAULT 0,   -- the order slip, and how far down it they are
   men int NOT NULL, arms int NOT NULL DEFAULT 0, carts int NOT NULL DEFAULT 0,
-  food double precision NOT NULL DEFAULT 0, scrap double precision NOT NULL DEFAULT 0, mounted boolean NOT NULL DEFAULT false,
+  food double precision NOT NULL DEFAULT 0, wood double precision NOT NULL DEFAULT 0, mounted boolean NOT NULL DEFAULT false,
+  horses int NOT NULL DEFAULT 0, wagons int NOT NULL DEFAULT 0, feed double precision NOT NULL DEFAULT 0,
+  thin int NOT NULL DEFAULT 0,           -- days the horses have had nothing
   gear jsonb NOT NULL DEFAULT '{}', stores jsonb NOT NULL DEFAULT '{}',
   pack int NOT NULL DEFAULT 2,           -- days of food each back is told to carry
   boat int NOT NULL DEFAULT 0, ship int, -- 0 on foot, 1 may raft, 2 has a ship

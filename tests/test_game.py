@@ -222,7 +222,7 @@ def test_more_food_goes_further_but_slower(db, monkeypatch):
     p = Player(db, "BEA", "PRAGUE")
     db.execute("DELETE FROM place WHERE owner IS NULL")
     w = World(db)
-    man = lambda food: w.speed(dict(men=1, carts=0, mounted=False, food=food, gear={}))
+    man = lambda food: w.speed(dict(men=1, carts=0, mounted=False, food=food, wood=0, gear={}))
     assert man(1) == man(2) == 10 and man(4) == 9 and man(10) == 6
     p.order(slip(p, ("HEAD", "EAST", 4), "RETURN"), slip(p, ("HEAD", "EAST", 4), "RETURN", cargo=7),
             slip(p, ("HEAD", "EAST", 1), "RETURN", cargo=500))
@@ -240,7 +240,7 @@ def test_a_messenger_can_be_packed_for_the_trip(db, monkeypatch):
     t = next(m for m in p.marks.values() if m["kind"] == W.FREE)
     db.execute("UPDATE place SET owner=%s, last_word=75 WHERE id=%s", (p.wid, t["cell"]))
     World(db).know(p.wid, "", [dict(kind=W.OWN, cell=t["cell"], day=75, name="X", a=1, b=0)])
-    p.order(dict(op=W.WORK, flags=4 << W.PACK_SHIFT, origin=t["h"], work=[7, 1, 1, 1]))
+    p.order(dict(op=W.WORK, flags=4 << W.PACK_SHIFT, origin=t["h"], work=[6, 1, 1, 1, 1]))
     turn(db, p)
     assert db.execute("SELECT food FROM party WHERE owner=%s", (p.wid,)).fetchone()["food"] == 5
 
@@ -269,13 +269,13 @@ def test_orders_take_time_and_distance(db, monkeypatch):
     p = Player(db, "DEE", "PRAGUE")
     t = next(m for m in p.marks.values() if m["kind"] == W.FREE)
     db.execute("UPDATE place SET owner=%s, last_word=75 WHERE id=%s", (p.wid, t["cell"]))
-    order = dict(op=W.WORK, origin=t["h"], work=[1, 2, 3, 4])
+    order = dict(op=W.WORK, origin=t["h"], work=[1, 2, 3, 4, 0])
     p.order(order); turn(db, p)
     assert "never been yours" in p.texts[-1]
     World(db).know(p.wid, "", [dict(kind=W.OWN, cell=t["cell"], day=75, name="X")])
     p.order(order); turn(db, p)
     get = lambda: db.execute("SELECT work_farm FROM place WHERE id=%s", (t["cell"],)).fetchone()["work_farm"]
-    assert get() == 8
+    assert get() == 7
     turn(db, p, days=30)
     assert get() == 1 and any("sets 1 in ten" in x for x in p.texts)
 
@@ -293,7 +293,7 @@ def test_silence_loses_towns(db, monkeypatch):
 def test_war_and_the_fall_of_a_seat(db, monkeypatch):
     safe_roads(monkeypatch)
     a, b = Player(db, "FEN", "PRAGUE"), Player(db, "GUS", "PRAGUE")
-    db.execute("UPDATE place SET pop=3000, arms=1500, scrap=1100, food=90000 WHERE id=%s", (a.seat["id"],))
+    db.execute("UPDATE place SET pop=3000, arms=1500, wood=1100, food=90000 WHERE id=%s", (a.seat["id"],))
     a.order(slip(a, ("GO", b.seat["id"]), "TALK", text="YIELD OR BURN", men=6, carts=3, cargo=120),
             slip(a, ("GO", b.seat["id"]), "STORM", men=400, arms=400, carts=250, cargo=10000))
     turn(db, a, b, days=60)
@@ -305,7 +305,7 @@ def test_war_and_the_fall_of_a_seat(db, monkeypatch):
 
 def test_replays_and_forgeries(db):
     p, q = Player(db, "HAL"), Player(db, "IKE")
-    assert "orders 1: 1" in p.order(dict(op=W.WORK, origin=p.seat["h"], work=[7, 1, 1, 1]))
+    assert "orders 1: 1" in p.order(dict(op=W.WORK, origin=p.seat["h"], work=[6, 1, 1, 1, 1]))
     assert "already had it" in q.mail(p.last)              # anyone may post it; it counts once
     env = cipher.seal(q.key, cipher.ORDERS, p.wid, W.pack_orders(9, []))
     assert "refused" in q.mail(cipher.armour(env))         # q cannot sign as p
@@ -406,7 +406,8 @@ def test_rounds_fit_only_their_own_make():
 
 def test_guns_weigh_and_bread_gives_way(db):
     p = Player(db, "ABE", "OMAHA")
-    n = guns_of(p)
+    db.execute("""UPDATE place SET gear='{"1":[60,9000]}', carts=5 WHERE id=%s""", (p.seat["id"],))
+    n = 60
     p.order(slip(p, ("HEAD", "WEST", 2), "RETURN", men=20, carts=5, cargo=9999, guns=20, rounds=5000))
     turn(db, p)
     b = db.execute("SELECT * FROM party WHERE owner=%s", (p.wid,)).fetchone()
@@ -430,8 +431,9 @@ def test_ships_are_rare_and_cross_oceans(db, monkeypatch):
     shore = next(r["id"] for r in db.execute("SELECT p.id FROM place p JOIN cell c USING (id) WHERE make=1 AND lon > -82 AND lat BETWEEN 30 AND 45 "
                  "AND owner IS NULL ORDER BY lon DESC").fetchall() if w.paths.find(r["id"], far, 2, r["id"]))
     db.execute("UPDATE place SET owner=NULL WHERE id=%s", (p.seat["id"],))
-    db.execute("UPDATE place SET owner=%s, belief=id, pop=600, food=40000, scrap=900, arms=200, gear='{\"1\":[140,20000]}' WHERE id=%s", (p.wid, shore))
+    db.execute("UPDATE place SET owner=%s, belief=id, pop=600, food=40000, wood=900, carts=60, arms=200, gear='{\"1\":[140,20000]}' WHERE id=%s", (p.wid, shore))
     db.execute("UPDATE warlord SET seat=%s WHERE id=%s", (shore, p.wid))
+    db.execute("DELETE FROM ship WHERE cell=%s AND id<>1", (shore,))
     db.execute("UPDATE ship SET cell=%s, crew=NULL WHERE id=1", (shore,))
     World(db).know(p.wid, "", [dict(kind=W.OWN, cell=shore, day=75, name="PORT", a=600, b=0)])
     turn(db, p)
@@ -502,7 +504,7 @@ def two_neighbours(db, monkeypatch):
     monkeypatch.setattr(R, "FORAGE", [1] * 12)
     a, b = Player(db, "ANN", "PRAGUE"), Player(db, "BOB", "PRAGUE")
     for p in (a, b):
-        db.execute("UPDATE place SET scrap=600, food=60000, pop=900 WHERE id=%s", (p.seat["id"],))
+        db.execute("UPDATE place SET wood=600, food=60000, pop=900 WHERE id=%s", (p.seat["id"],))
         p.gear = lambda p=p: db.execute("SELECT gear FROM place WHERE id=%s", (p.seat["id"],)).fetchone()["gear"].get("3", [0, 0])
     db.execute("""UPDATE place SET gear='{"3":[50,20000]}' WHERE id=%s""", (a.seat["id"],))
     db.execute("""UPDATE place SET gear='{"3":[50,0]}' WHERE id=%s""", (b.seat["id"],))
@@ -596,7 +598,7 @@ def test_a_hostile_year(db):
                             make=rng.choice([0, 0, 3]), origin=rng.choice(own), men=rng.choice([1, 1, 5, 50, 900]),
                             arms=rng.choice([0, 40]), carts=rng.choice([0, 5]), cargo=rng.choice([0, 200, 65535]),
                             text="HELLO THERE"[:rng.randrange(12)], steps=plan),
-                       dict(op=W.WORK, origin=rng.choice(own), work=[f, s, 10 - f - s, 0]),
+                       dict(op=W.WORK, origin=rng.choice(own), work=[f, s, 10 - f - s, 0, 0]),
                        dict(op=W.SPREAD), dict(op=W.DEAL, id=rng.randint(1, 30), what=rng.choice([1, 1, 2])),
                        offer(p, rng.choice([q.seat["id"] for q in ps if q is not p and q.seat["id"]] or [p.seat["id"]]),
                              (R.FOOD, 0, 50), (R.ROUNDS, 3, 60), rng.choice([0, 20]), men=2, cargo=16) if p.seat["h"] else dict(op=W.SPREAD),
@@ -663,7 +665,7 @@ def test_petscii():
 
 def test_crooked_disks_do_no_harm(db):
     p = Player(db, "VIC")
-    env = cipher.seal(p.key, cipher.ORDERS, p.wid, W.pack_orders(1, [dict(op=W.WORK, origin=p.seat["h"], work=[7, 1, 1, 1])]))
+    env = cipher.seal(p.key, cipher.ORDERS, p.wid, W.pack_orders(1, [dict(op=W.WORK, origin=p.seat["h"], work=[6, 1, 1, 1, 1])]))
     good, rng = order_disk(env), random.Random(4)
     assert "no OUTBOX" in p.mail("", bytes(d64.D64(name="EMPTY").d))
     assert "refused" in p.mail("", b"not a disk at all")
@@ -686,7 +688,7 @@ def test_a_turn_by_hand(db, tmp_path, monkeypatch):
     assert manual.write_reports(db, tmp_path) == 3
     assert d64.D64((tmp_path / "report-ann-lee.d64").read_bytes()).read("LOGISTICA")
     disk = lambda w, seq, *o: order_disk(cipher.seal(bytes(w["key"]), cipher.ORDERS, w["id"], W.pack_orders(seq, o)))
-    work = dict(op=W.WORK, origin=1, work=[6, 1, 1, 2])
+    work = dict(op=W.WORK, origin=1, work=[5, 1, 1, 1, 2])
     (tmp_path / "Order-BOB.D64").write_bytes(disk(bob, 1, work))
     (tmp_path / "order-ann-lee.d64").write_bytes(disk(ann, 1, work) + bytes(683))       # with error bytes
     (tmp_path / "order-cy.d64").write_bytes(bytes(disks.SIZES[0]))
@@ -698,7 +700,7 @@ def test_a_turn_by_hand(db, tmp_path, monkeypatch):
     done = tmp_path / "done" / f"turn-{now:05d}"
     assert manual.write_reports(db, tmp_path, done, read) == 3
     assert (done / "Order-BOB.D64").exists() and not (tmp_path / "Order-BOB.D64").exists() and (done / "report-cy.d64").exists()
-    assert on_disk(bob, (tmp_path / "report-bob.d64").read_bytes())[-1]["lines"][0] == "fields 6, scrap 1, arms 1, walls 2"
+    assert on_disk(bob, (tmp_path / "report-bob.d64").read_bytes())[-1]["lines"][0] == "fields 5 feed 1 wood 1 arms 1 walls 2"
     (tmp_path / "order-bob.d64").write_bytes(disk(bob, 1, work))                        # he forgot to seal new ones
     assert manual.check(db, tmp_path)[0][0][3] is None
     manual.run(db, tmp_path)
@@ -763,15 +765,15 @@ def test_one_line_adds_a_resource(db, monkeypatch):
     assert any("100 medicine" in t and "0 salt: it is all there was" in t for t in a.texts), a.texts
     turn(db, a, b, days=35)
     assert have(a) == {"0": 500}, a.texts                       # carried there and back
-    a.order(offer(a, b.seat["id"], (6, 0, 200), (R.FOOD, 0, 100), men=2, cargo=40))
-    turn(db, a, b, days=12)
+    a.order(offer(a, b.seat["id"], (R.FIRST_EXTRA, 0, 200), (R.FOOD, 0, 100), men=2, cargo=40))
+    turn(db, a, b, days=25)
     r = db.execute("SELECT id FROM route").fetchone()
     assert r and any("200 medicine" in t for t in b.texts), b.texts
     b.order(dict(op=W.DEAL, id=r["id"], what=W.ACCEPT))
     turn(db, a, b, days=40)
     assert have(b) == {"0": 200} and have(a) == {"0": 300}, a.texts[-6:] + b.texts[-6:]
     w = World(db)                                               # digging, looting, handing over
-    p = dict(men=20, carts=2, gear={}, stores={"0": 7}, food=0, scrap=0, cell=b.seat["id"], owner=a.wid)
+    p = dict(men=20, carts=2, horses=0, wagons=0, feed=0, gear={}, stores={"0": 7}, food=0, wood=0, cell=b.seat["id"], owner=a.wid)
     kept = have(a)
     w.absorb(dict(p, arms=0, goods=None, mounted=False), w.place(a.seat["id"]))
     assert have(a) == {"0": kept["0"] + 7}
@@ -888,3 +890,189 @@ def test_a_real_c64_gets_plain_files(db, tmp_path):
     assert me()["last_seq"] == 3 and me()["files"]
     manual.write_reports(db, tmp_path)
     assert len(list((tmp_path / "report-steel").iterdir())) == 3 and not list(tmp_path.glob("report-*.d64"))
+
+
+def stock(db, p):
+    return db.execute("SELECT * FROM place WHERE id=%s", (p.seat["id"],)).fetchone()
+
+
+def test_wood_comes_from_forest(db):
+    """And from nowhere else: not from hills, not from the best farmland on Earth."""
+    towns = db.execute("SELECT p.*, c.terrain FROM place p JOIN cell c USING (id) WHERE kind='town'").fetchall()
+    w = World(db)
+    for t in towns[::20]:
+        near = any(w.terrain(k) in R.WOODED for k, _ in g.neighbours(t["id"]))
+        assert t["timber"] == (2 if t["terrain"] in R.WOODED else 1 if near else 0) and (t["timber"] or not t["work_wood"])
+    by = {n: db.execute("SELECT timber, id FROM place WHERE name=%s", (n,)).fetchone() for n in ("PRAGUE", "ASWAN")}
+    assert by["PRAGUE"]["timber"] and not by["ASWAN"]["timber"]
+    db.execute("UPDATE place SET wood=0, work_farm=0, work_feed=0, work_wood=10, work_build=0 WHERE id = ANY(%s)", ([v["id"] for v in by.values()],))
+    was = {r["id"]: r["pop"] for r in db.execute("SELECT id, pop FROM place").fetchall()}
+    w.turn()
+    got = {n: db.execute("SELECT wood FROM place WHERE id=%s", (v["id"],)).fetchone()["wood"] for n, v in by.items()}
+    assert got["ASWAN"] == 0 and got["PRAGUE"] == pytest.approx(was[by["PRAGUE"]["id"]] * .6 * by["PRAGUE"]["timber"])
+
+
+def test_carts_are_built_kept_and_one_to_a_person(db, monkeypatch):
+    safe_roads(monkeypatch)
+    p = Player(db, "CARTER", "PRAGUE")
+    db.execute("UPDATE place SET wood=100, carts=2, food=20000, work_farm=10, work_feed=0, work_wood=0, work_build=0 WHERE id=%s", (p.seat["id"],))
+    p.order(slip(p, ("HEAD", "EAST", 2), "RETURN", men=4, carts=9, cargo=100))
+    turn(db, p)
+    s = stock(db, p)
+    assert (s["carts"], s["wood"]) == (0, 60), p.texts               # two from the yard, two built at 20 each
+    assert any("Only 4 carts: a cart needs somebody to push it" in t for t in p.texts)
+    turn(db, p, days=20)
+    s = stock(db, p)
+    assert (s["carts"], s["wood"]) == (4, 60)
+    p.order(slip(p, ("HEAD", "EAST", 2), "RETURN", men=20, carts=20))
+    turn(db, p)
+    assert any("Only 7 carts: we have not the wood to build more" in t for t in p.texts), p.texts[-2:]
+    db.execute("UPDATE place SET wood=90 WHERE id=%s", (p.seat["id"],))
+    p.order(slip(p, ("HEAD", "EAST", 2), "RETURN", men=20, flags=W.F_BOAT))
+    turn(db, p)
+    assert any("Rafts for 20 take 100 wood" in t for t in p.texts), p.texts[-2:]
+
+
+def test_cutting_and_carrying_wood(db, monkeypatch):
+    safe_roads(monkeypatch)
+    p = Player(db, "AXE", "PRAGUE")
+    w = World(db)
+    db.execute("UPDATE place SET wood=200, carts=10, food=20000, work_farm=10, work_feed=0, work_wood=0, work_build=0 WHERE id=%s", (p.seat["id"],))
+    way = next(g.bearing(p.seat["id"], c) for c, _ in g.neighbours(p.seat["id"]) if w.terrain(c) in R.WOODED)
+    p.order(slip(p, ("HEAD", g.COMPASS[way], 2), ("CUT", 6), "RETURN", men=10, carts=10, cargo=60),
+            slip(p, ("HEAD", g.COMPASS[way], 1), ("DIG", 6), "RETURN", men=3))
+    turn(db, p, days=18)
+    assert stock(db, p)["wood"] == 200 + 6 * 10 * R.CUT_IN, p.texts
+    assert any("We cut for 6 days" in t for t in p.texts) and any("nothing here to dig for" in t for t in p.texts), p.texts
+    assert any("Forest" in t for t in p.texts)
+    had = stock(db, p)["wood"]
+    p.order(slip(p, ("HEAD", g.COMPASS[way], 1), "RETURN", men=5, carts=5, wood=500))
+    turn(db, p)
+    out = had - stock(db, p)["wood"]
+    assert 150 <= out <= 5 * 40 + 5 * 3 and any(f"They took only {int(out)} wood" in t for t in p.texts), (out, p.texts[-1])
+
+
+def summer(monkeypatch, on):
+    monkeypatch.setattr(R, "GRASS_SEASON", 0 if on else 9)
+
+
+def test_wagons_carry_more_at_a_walk(db, monkeypatch):
+    safe_roads(monkeypatch)
+    summer(monkeypatch, True)
+    p = Player(db, "TEAM", "PRAGUE")
+    db.execute("UPDATE place SET wood=130, wagons=1, carts=0, horses=8.4, feed=900, food=20000, work_farm=10, work_feed=0, work_wood=0, work_build=0 WHERE id=%s", (p.seat["id"],))
+    p.order(slip(p, ("HEAD", "EAST", 3), "RETURN", men=6, wagons=9, cargo=600, feed=100))
+    turn(db, p)
+    b = db.execute("SELECT * FROM party WHERE owner=%s", (p.wid,)).fetchone()
+    s = stock(db, p)
+    assert (b["wagons"], b["horses"], s["wagons"], s["wood"]) == (3, 6, 0, 10), p.texts      # one kept, two built; two horses each
+    assert "we have not the wood to build more" in p.texts[-1] and "6 horses go with them" in p.texts[-1], p.texts[-1]
+    w = World(db)
+    b = w.party(b["id"])
+    assert w.speed(b) == R.SPEED_WAGON == 10 > R.SPEED_CART and w.hold(b) == 3 * R.WAGON_LOAD
+    assert b["food"] > 550 and b["feed"] >= 100
+    turn(db, p, days=20)
+    s = stock(db, p)
+    assert s["wagons"] == 3 and 8.3 < s["horses"] < 8.6, dict(s)
+
+
+def test_horses_eat_grass_or_feed_or_die(db, monkeypatch):
+    safe_roads(monkeypatch)
+    p = Player(db, "HAY", "PRAGUE")
+    w = World(db)
+    steppe = db.execute("SELECT id FROM cell WHERE terrain=%s AND lat BETWEEN 40 AND 50 LIMIT 1", (R.STEPPE,)).fetchone()["id"]
+    forest = db.execute("SELECT id FROM cell WHERE terrain=%s AND lat BETWEEN 40 AND 50 LIMIT 1", (R.FOREST,)).fetchone()["id"]
+    band = lambda cell, **k: dict(dict(men=4, carts=0, wagons=2, horses=4, feed=40.0, food=100.0, wood=0.0, thin=0, mounted=False, cell=cell, gear={},
+                                       stores={}, goods=None, pack=2, ship=None, owner=p.wid, id=0, num=9, kind="band", route=None), **k)
+    monkeypatch.setattr(w, "tell", lambda *a, **k: said.append(a[1]))
+    said = []
+    w.day = 180                                                 # high summer
+    b = band(steppe); w.graze(b)
+    assert b["feed"] == 40
+    b = band(forest); w.graze(b)
+    assert b["feed"] == 40 - 4 * R.HORSE_EATS
+    w.day = 360 + 350                                           # the dead of winter
+    b = band(steppe); w.graze(b)
+    assert b["feed"] == 20
+    for _ in range(1 + R.HORSE_LASTS):
+        w.graze(b)
+    assert b["thin"] == 3 and b["horses"] == 4 and w.speed(b) == R.SPEED_WAGON / 2
+    w.graze(b)
+    assert b["horses"] == 3 and b["wagons"] == 1 and "No grass and no feed" in said[0]       # half a team pulls nothing
+    r = band(forest, wagons=0, mounted=True, feed=0.0, thin=9); w.graze(r)
+    assert not r["mounted"] and w.speed(r) <= R.SPEED_FOOT
+
+
+def test_farms_and_their_crews(db):
+    """Rations and feed both; nothing from an empty farm; the last man of a crew is worth more than the first."""
+    from logistica import db as D, engine as E
+    p = Player(db, "FARMER", "PRAGUE")
+    here = db.execute("SELECT terrain FROM cell WHERE id=%s", (p.seat["id"],)).fetchone()["terrain"]
+    most = R.FARMS[R.TERRAIN[here][0]] * R.FARM_WORKERS
+
+    def day(hands, farm=10, feed=0):
+        db.execute("UPDATE place SET pop=%s, food=1e6, feed=0, horses=0, guard=0, work_farm=%s, work_feed=%s, work_wood=0, work_craft=0, work_build=%s WHERE id=%s",
+                   (hands / .6, farm, feed, 10 - farm - feed, p.seat["id"]))
+        db.execute(E.ECONOMY, dict(D.economy_numbers(170), kept=0))
+        return db.execute("SELECT feed FROM place WHERE id=%s", (p.seat["id"],)).fetchone()["feed"]
+    grown = lambda n: day(n, 0, 10)
+    full = grown(R.FARM_WORKERS)
+    assert grown(0) == 0 and grown(.9) == 0
+    assert grown(1) == pytest.approx(full / R.FARM_WORKERS * R.FARM_FIRST)
+    each = [grown(n) / n for n in range(1, R.FARM_WORKERS + 1)]
+    assert each == sorted(each) and each[0] < each[-1]          # every extra worker helps the rest
+    assert grown(R.FARM_WORKERS * 3) == pytest.approx(3 * full)
+    assert grown(most) == pytest.approx(grown(most * 2))        # and then there is no more land
+    assert day(100, 5, 5) == pytest.approx(grown(100) / 2)      # shared between bread and feed
+    db.execute("UPDATE place SET owner=NULL WHERE id=%s", (p.seat["id"],))
+    assert day(100, 5, 5) == 0                                  # only a warlord's farms grow feed
+
+
+def test_horses_and_feed_can_be_traded_and_stolen(db, monkeypatch):
+    summer(monkeypatch, True)
+    a, b = two_neighbours(db, monkeypatch)
+    db.execute("UPDATE place SET horses=20, feed=0 WHERE id=%s", (a.seat["id"],))
+    db.execute("UPDATE place SET horses=0, feed=3000, work_feed=0, work_farm=8 WHERE id=%s", (b.seat["id"],))
+    a.order(offer(a, b.seat["id"], (R.HERD, 0, 5), (R.FEED, 0, 400), men=2, cargo=40))
+    turn(db, a, b, days=25)
+    r = db.execute("SELECT id FROM route").fetchone()
+    assert r and any("5 horses" in t and "400 animal feed" in t for t in b.texts), b.texts
+    b.order(dict(op=W.DEAL, id=r["id"], what=W.ACCEPT))
+    turn(db, a, b, days=60)
+    assert 4.9 < stock(db, b)["horses"] < 6 and stock(db, a)["feed"] > 250, (a.texts[-4:], b.texts[-4:])
+
+
+def test_each_game_has_its_own_settings(db):
+    from logistica import settings as S
+    mine = D.connect(DSN)                                       # the menu commits
+    S.load(mine)
+    try:
+        assert S.check("wagon_load", "300") == ("WAGON_LOAD", 300)
+        for bad in (("WAGON_LOAD", "many"), ("WAGON_LOAD", 1.5), ("WAGON_LOAD", 0), ("WAGONS", 1), ("BREAK_AT", 5)):
+            with pytest.raises(S.Bad), mine.transaction():
+                S.change(mine, [("HORSE_EATS", 9), bad])
+        S.load(mine)
+        assert not S.changed()                                  # all of them or none
+        S.change(mine, [("WAGON_LOAD", 300), ("FARMS.FARMLAND", 7), ("START.food", 1234)])
+        R.WAGON_LOAD = 1
+        S.load(mine)                                              # as the next command will
+        assert (R.WAGON_LOAD, R.FARMS["FARMLAND"], R.START["food"]) == (300, 7, 1234)
+        p = Player(db, "CFG", "PRAGUE")
+        assert stock(db, p)["food"] == 1234
+        from logistica import book
+        assert "holds 300" in book.help_pages()[1]              # the C64's help tells him so
+        said, keys = [], iter(["2", "10", "77", "", "S"])
+        S.menu(mine, lambda q: next(keys), said.append)
+        assert S.changed()["WAGON_LOAD"] == 77 and "Saved" in said[-1]
+        keys = iter(["2", "10", "5", "", "Q", "Y"])
+        S.menu(mine, lambda q: next(keys), said.append)
+        assert R.WAGON_LOAD == 77                               # thrown away
+        mine.execute("DELETE FROM setting")
+        S.load(mine)
+        assert not S.changed() and R.WAGON_LOAD == 240
+        assert all(S.check(n, v) for n, v in S.STANDARD.items())
+    finally:
+        mine.execute("DELETE FROM setting")
+        S.load(mine)
+        mine.commit()
+        mine.close()

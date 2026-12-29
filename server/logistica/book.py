@@ -39,7 +39,7 @@ TENFOLD, STORE, DOUBT = 1, 2, 4
 EVERY = 20                      # a step only the client sees: it belongs to the OFFER before
 
 # --- items: what a party can take, and what can be traded
-MEN, ARMS, CARTS, FOOD, RATIONS_EACH, ANY_GUNS, ANY_ROUNDS, HORSES, BOAT, SHIP, LEAD, RIDER, PACK, SCRAP = range(1, 15)
+MEN, ARMS, CARTS, FOOD, RATIONS_EACH, ANY_GUNS, ANY_ROUNDS, HORSES, BOAT, SHIP, LEAD, RIDER, PACK, WOOD, FEED, WAGONS, HERD = range(1, 18)
 GUNS_OF, ROUNDS_OF, EXTRA = 20, 30, 40          # plus the make, or the number of the extra
 
 # --- commands: orders that are a single line
@@ -54,14 +54,14 @@ def item_goods(i):
     if ROUNDS_OF < i < ROUNDS_OF + len(R.MAKES):
         return R.ROUNDS, i - ROUNDS_OF
     if EXTRA <= i < EXTRA + len(R.EXTRAS):
-        return R.ROUNDS + 1 + i - EXTRA, 0
-    return {FOOD: (R.FOOD, 0), SCRAP: (R.SCRAP, 0), ARMS: (R.ARMS, 0)}.get(i)
+        return R.FIRST_EXTRA + i - EXTRA, 0
+    return {FOOD: (R.FOOD, 0), WOOD: (R.WOOD, 0), ARMS: (R.ARMS, 0), FEED: (R.FEED, 0), HERD: (R.HERD, 0)}.get(i)
 
 
 def goods_item(kind, make):
-    if kind > R.ROUNDS:
-        return EXTRA + kind - R.ROUNDS - 1
-    return {R.FOOD: FOOD, R.SCRAP: SCRAP, R.ARMS: ARMS, R.GUNS: GUNS_OF + make, R.ROUNDS: ROUNDS_OF + make}[kind]
+    if kind >= R.FIRST_EXTRA:
+        return EXTRA + kind - R.FIRST_EXTRA
+    return {R.FOOD: FOOD, R.WOOD: WOOD, R.ARMS: ARMS, R.FEED: FEED, R.HERD: HERD, R.GUNS: GUNS_OF + make, R.ROUNDS: ROUNDS_OF + make}[kind]
 
 
 def records():
@@ -75,7 +75,8 @@ def records():
         *((STEP, R.HEAD, WAY, FIRST, 0, w, "") for w in ("WALK", "MARCH", "RIDE", "SAIL")),
         (STEP, R.WAIT, DAYS, 0, 0, "WAIT", "wait %"),
         (STEP, R.HOLD, DAYS, 0, 0, "HOLD", "hold the road %"), (STEP, R.HOLD, DAYS, 0, 0, "GUARD", ""),
-        (STEP, R.DIG, DAYS, 0, 0, "DIG", "dig %"), (STEP, R.DIG, DAYS, 0, 0, "SCAVENGE", ""),
+        (STEP, R.DIG, DAYS, 0, 0, "DIG", "dig %"),
+        (STEP, R.CUT, DAYS, 0, 0, "CUT", "cut wood %"),
         (STEP, R.DROP, MAYBE, 0, 0, "DROP", "drop % food"), (STEP, R.DROP, NONE, 0, 0, "", "drop all the food they can"),
         (STEP, R.DROP, MAYBE, 0, 0, "BURY", ""), (STEP, R.DROP, MAYBE, 0, 0, "UNLOAD", ""),
         (STEP, R.TALK, NONE, 0, 0, "TALK", "talk"), (STEP, R.TALK, NUMBER, 0, 0, "GIVE", "talk, and give % food"),
@@ -83,7 +84,7 @@ def records():
         (STEP, R.RAID, NONE, 0, 0, "RAID", "raid it"),
         (STEP, R.SETTLE, NAME, 0, 0, "SETTLE", "settle"),
         (STEP, R.BOARD, NONE, 0, 0, "BOARD", "board the ship"),
-        (STEP, R.ARM, NONE, 0, 0, "ARM", "hand over the guns" + (" and stores" if R.EXTRAS else "")), (STEP, R.ARM, NONE, 0, 0, "DELIVER", ""),
+        (STEP, R.ARM, NONE, 0, 0, "ARM", "hand over guns and stores"), (STEP, R.ARM, NONE, 0, 0, "DELIVER", ""),
         (STEP, R.OFFER, GOOD, 0, R.FOR, "OFFER", "offer %"),
         (STEP, R.FOR, GOOD, after(R.OFFER), 0, "FOR", "for %"),
         (STEP, EVERY, NUMBER, after(R.FOR), 0, "EVERY", "every % days"),
@@ -92,9 +93,10 @@ def records():
         (LONE, 0, 0, 0, 0, "", "one man"),
         (ITEM, MEN, 0, TAKEN | COUNTED, 0, "MEN", ""), (ITEM, MEN, 0, TAKEN, 0, "MAN", ""),
         (ITEM, CARTS, 0, TAKEN | COUNTED, 255, "CARTS", ""),
+        (ITEM, WAGONS, 0, TAKEN | COUNTED, 255, "WAGONS", ""), (ITEM, FEED, 0, TAKEN | COUNTED | TRADED, 0, "FEED", "% animal feed"),
         (ITEM, FOOD, 0, TAKEN | COUNTED | TRADED, 0, "FOOD", ""), (ITEM, FOOD, 0, TAKEN | COUNTED | TRADED, 0, "RATIONS", ""),
         (ITEM, RATIONS_EACH, 0, TAKEN | COUNTED, R.BACK_MAX, "DAYS FOOD", "% days' food each"), (ITEM, RATIONS_EACH, 0, TAKEN | COUNTED, R.BACK_MAX, "DAYS", ""),
-        (ITEM, SCRAP, 0, TRADED, 0, "SCRAP", ""),
+        (ITEM, WOOD, 0, TAKEN | COUNTED | TRADED, 0, "WOOD", ""),
         (ITEM, ARMS, 0, TAKEN | COUNTED | TRADED, 0, "ARMS", ""),
         (ITEM, ANY_GUNS, 0, TAKEN | COUNTED, 0, "GUNS", ""), (ITEM, ANY_GUNS, 0, TAKEN | COUNTED, 0, "RIFLES", ""),
         (ITEM, ANY_ROUNDS, 0, TAKEN | COUNTED, 0, "ROUNDS", ""),
@@ -105,7 +107,7 @@ def records():
                     (ITEM, ROUNDS_OF + k, 0, TAKEN | COUNTED | TRADED, 0, make + " ROUNDS", f"% {make.capitalize()} rounds")]
     out += [(ITEM, EXTRA + i, 0, TAKEN | COUNTED | TRADED, 0, e["name"].upper(), "") for i, e in enumerate(R.EXTRAS)]
     out += [
-        (ITEM, HORSES, 0, TAKEN, 0, "HORSES", "mounted"),
+        (ITEM, HORSES, 0, TAKEN, 0, "HORSES", "mounted"), (ITEM, HERD, 0, TRADED, 0, "HORSES", "% horses"),
         (ITEM, BOAT, 0, TAKEN, 0, "BOAT", "by boat"), (ITEM, BOAT, 0, TAKEN, 0, "RAFT", ""),
         (ITEM, SHIP, 0, TAKEN, 0, "SHIP", "by ship"),
         (ITEM, LEAD, 0, ALONE, 0, "LEAD", "and you"),
@@ -116,7 +118,7 @@ def records():
         (COMMAND, ACCEPT, NUMBER, 0, 0, "ACCEPT", "accept bargain %"),
         (COMMAND, END, NUMBER, 0, 0, "END", "end bargain %"),
         (COMMAND, TELL, NONE, 0, 0, "TELL ALL", "tell every town and band where you are"), (COMMAND, TELL, NONE, 0, 0, "TELL", ""),
-        *((JOB, i, 10, 0, 0, j, "") for i, j in enumerate(("FIELDS", "SCRAP", "ARMS", "WALLS"))),
+        *((JOB, i, 10, 0, 0, j, "") for i, j in enumerate(("FIELDS", "FEED", "WOOD", "ARMS", "WALLS"))),
         (MACRO, 0, WHERE, 0, 0, "WRITE", "GO TO *|TALK|RETURN"), (MACRO, 0, WHERE, 0, 0, "LETTER", "GO TO *|TALK|RETURN"),
 
         (AMBITION, WISH + R.BREAD, NUMBER, 0, ord("B"), "How many souls?", "Bread: feed % souls"),
@@ -133,12 +135,13 @@ def records():
 
 
 # \1 turns the bright ink on and off
-HELP_PAGES = [
+def help_pages():
+    return [
     "One step on each line, in order.\n\n\1GO TO PRAGUE\nHEAD EAST\n6 DAYS\nRETURN\1\n\n"
-    "WAIT, HOLD or DIG: add days. DROP 100 buries food or unloads it. GIVE 50 or TALK to win a town. "
-    "STORM, RAID, SETTLE and a name, BOARD a ship, ARM a town with your guns.\n\n\1UNDO CLEAR NAMES DONE",
-    "TAKE 20 MEN 5 CARTS 200 FOOD, or 6 DAYS FOOD each. 10 GUNS 500 ROUNDS, ARMS, HORSES, BOAT, SHIP.\n\n"
-    "LEAD: you go too. FROM another town of yours. BAND 12: new orders for people out. WORK 7 1 1 1: hands to fields, scrap, "
+    "WAIT, HOLD, DIG or CUT (wood): add days. DROP 100 buries food or unloads it. GIVE 50 or TALK to win a town. "
+    "STORM, RAID, SETTLE and a name, BOARD a ship, ARM: hand a town of yours your guns and wood.\n\n\1UNDO CLEAR NAMES DONE",
+    "TAKE 20 MEN 5 CARTS 200 FOOD, or 6 DAYS FOOD each. 10 GUNS 500 ROUNDS, ARMS, HORSES, BOAT, SHIP, WOOD, FEED, 2 WAGONS.\n\nA cart needs a man and holds " + str(R.CART_LOAD) + ". A wagon needs " + str(R.WAGON_TEAM) + " horses and holds " + str(R.WAGON_LOAD) + ". "
+    "LEAD: you go too. FROM another town of yours. BAND 12: new orders for people out. WORK 6 1 1 1 1: hands to fields, feed, wood, "
     "arms, walls. RIDER sends word by horse. PACK 6: more food for the messenger. TELL ALL where you are.",
     "A letter: up to 160 characters.\n\n\1WRITE TO PRAGUE\nSAY SEND ME BREAD.\nSAY I WILL SEND YOU IRON.\1\n\n"
     "A bargain. Leave out EVERY to trade just once.\n\n\1GO TO PRAGUE\nOFFER 500 LATIN ROUNDS\nFOR 200 FOOD\nEVERY 30 DAYS\1\n\n"
@@ -154,7 +157,7 @@ def contents():
     """(number, bytes). The number comes from what is in it, so any change to
     the rules makes a new book by itself."""
     out = b"".join(_record(*r[:6], r[6].encode("ascii")) for r in records())
-    pages = list(HELP_PAGES)
+    pages = help_pages()
     if R.EXTRAS:
         pages[1] += " Also: " + ", ".join(e["name"].upper() for e in R.EXTRAS) + "."
     for n, page in enumerate(pages):
