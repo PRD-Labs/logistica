@@ -262,7 +262,10 @@ class World:
     # -- the road ----------------------------------------------------------
     def speed(self, p):
         """Tenths of a march a day. Food rides on carts first and backs after."""
-        base = R.SPEED_CART if p["carts"] else R.SPEED_HORSE if p["mounted"] else R.SPEED_WAGON if p.get("wagons") else R.SPEED_FOOT
+        wagons = p.get("wagons", 0)
+        base = R.SPEED_CART if p["carts"] else \
+            (R.SPEED_CONVOY if p["mounted"] or p["men"] <= wagons else R.SPEED_WAGON) if wagons else \
+            R.SPEED_HORSE if p["mounted"] else R.SPEED_FOOT
         if p.get("thin") and (p["mounted"] or p.get("wagons")):
             base /= 2
         men = max(1, p["men"])
@@ -450,25 +453,24 @@ class World:
 
     # -- horses ------------------------------------------------------------
     def grass(self, cell):
-        """Is there any, today?"""
+        """How much of its dinner a horse finds here today: all, some or none."""
         lat = g.latlon(cell)[0]
         season = 1 + min(.85, abs(lat) / 60) * (lat > 0 or -1) * math.sin(2 * math.pi * (self.day - 80) / 360)
-        return self.terrain(cell) in R.GRASSLAND and season >= R.GRASS_SEASON
+        return 0 if self.terrain(cell) not in R.GRASSLAND else 1 if season >= R.GRASS_SEASON else R.WINTER_GRASS
 
     def graze(self, p):
         """The horses' dinner: grass, or feed, or nothing."""
         if not p["horses"]:
             p["thin"] = 0
             return
-        need = p["horses"] * R.HORSE_EATS
-        if self.grass(p["cell"]):
-            p["thin"] = 0
-        elif p["feed"] >= need:
+        found = self.grass(p["cell"])
+        need = p["horses"] * R.HORSE_EATS * (1 - found)
+        if p["feed"] >= need:
             p["feed"] -= need
             p["thin"] = 0
         else:
             p["feed"] = 0.0
-            p["thin"] += 1
+            p["thin"] = min(p["thin"] + 1, R.HORSE_LASTS) if found else p["thin"] + 1      # half a dinner: half the pace, but alive
             if p["thin"] > R.HORSE_LASTS:
                 dead = min(p["horses"], math.ceil(p["horses"] * .2))
                 self.tell(p, f"Day {self.day}. No grass and no feed. {number(dead, 'horses')} died, and we ate them.")
@@ -479,10 +481,15 @@ class World:
         p["food"] += n * R.HORSE_MEAT
         self.unhitch(p)
 
+    @staticmethod
+    def to_ride(men, wagons):
+        """Horses it takes for nobody to be on foot: the teams, and one for each who is not driving."""
+        return wagons * R.WAGON_TEAM + men - wagons
+
     def unhitch(self, p):
         """No more riders or wagons than there are horses for. The rest stays by the road."""
-        p["mounted"] = bool(p["mounted"] and p["horses"] >= p["men"])
         p["wagons"] = min(p["wagons"], p["horses"] // R.WAGON_TEAM, p["men"])
+        p["mounted"] = bool(p["mounted"] and p["horses"] >= self.to_ride(p["men"], p["wagons"]))
         if self.terrain(p["cell"]) != R.SEA:
             p["feed"] = min(p["feed"], self.nosebags(p) + self.hold(p))
             p["wood"] = min(p["wood"], self.hold(p) + p["men"] * 3)
@@ -1504,8 +1511,8 @@ class World:
         carts = min(o["carts"], men - wagons, pl["carts"] + int((pl["wood"] - spent) // R.CART_WOOD))
         spent += self.cart_wood(pl, carts)
         arms = min(o["arms"], men, int(pl["arms"]))
-        mounted = bool(o["flags"] & W.F_HORSE and pl["horses"] >= men and not carts and not wagons)
-        horses = men if mounted else wagons * R.WAGON_TEAM
+        mounted = bool(o["flags"] & W.F_HORSE and pl["horses"] >= self.to_ride(men, wagons) and not carts)
+        horses = self.to_ride(men, wagons) if mounted else wagons * R.WAGON_TEAM
         fed = min(horses * R.HORSE_EATS * R.HORSE_BAG, pl["feed"])
         hold = carts * R.CART_LOAD + wagons * R.WAGON_LOAD
         gear, note = self.issue(pl, o, men, carts, wagons)
@@ -1563,10 +1570,10 @@ class World:
             self.x("UPDATE place SET belief=%s WHERE id=%s", belief, pl["id"])
             note += f" You ride with them. BAND {p['num']} is how you give orders on the road."
         if o["flags"] & W.F_HORSE and not mounted:
-            note += " They walk beside the wagons." if wagons else " They walk: nobody rides and pushes a cart." if carts else \
-                " There were not horses enough, so they walk."
+            note += " They walk: nobody rides and pushes a cart." if carts else \
+                f" That takes {self.to_ride(men, wagons)} horses and we have {int(pl['horses'])}, so they walk" + (" beside the wagons." if wagons else ".")
         if horses:
-            note += f" {number(horses, 'horses')} go with them, and feed for {int((fed + feed) / horses / R.HORSE_EATS)} days."
+            note += f" {number(horses, 'horses')} {'goes' if horses == 1 else 'go'} with them, and feed for {int((fed + feed) / horses / R.HORSE_EATS)} days."
         if pack > R.BACK_LOAD:
             note += f" {'Each' if men > 1 else 'He'} has {pack} days' food on {'the' if men > 1 else 'his'} back and will be slow until it is eaten."
         if food < men * R.BACK_LOAD + o["cargo"]:

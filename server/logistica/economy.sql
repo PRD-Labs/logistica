@@ -17,7 +17,10 @@ WITH c AS (
                           ELSE first + (1 - first) * (crews - floor(crews / crew) * crew - 1) / greatest(crew - 1, 1) END
                  ELSE crews END * farm * 0.9 * season AS grown,
          CASE WHEN ours AND wf + wh > 0 THEN wh / (wf + wh) ELSE 0 END AS share,
-         CASE WHEN ours AND NOT (pasture AND season >= %(grass)s) THEN horses * %(eats)s ELSE 0 END AS fodder
+         CASE WHEN ours AND pasture AND %(winter)s > 0 THEN %(hardy)s ELSE 0 END AS hardy,       -- so many will live when the feed is gone
+         CASE WHEN NOT ours OR pasture AND season >= %(grass)s THEN 0
+              WHEN pasture THEN horses * %(eats)s * (1 - %(winter)s)         -- the grass, and the rest from the store
+              ELSE horses * %(eats)s END AS fodder
     FROM w
 ), d AS (
   SELECT *, grown * (1 - share) + least(pop, 160) * 0.5 * wild * greatest(0.45, season) AS made,
@@ -37,7 +40,7 @@ UPDATE place p SET
   hungry = CASE WHEN rest < 0 THEN p.hungry + 1 ELSE 0 END,
   feed  = greatest(0, hay - fodder),
   horses = CASE WHEN NOT ours THEN f.horses
-                WHEN hay < fodder THEN f.horses * (1 - 0.04 * (1 - hay / fodder))
+                WHEN hay < fodder THEN greatest(least(f.horses, hardy), f.horses * (1 - 0.04 * (1 - hay / fodder)))
                 WHEN f.horses >= 2 THEN f.horses * (1 + %(breed)s / 360.0) ELSE f.horses END,
   arms  = p.arms + forged,
   wood  = timbers - CASE WHEN raised THEN %(wall)s * (f.walls + 1) ELSE 0 END,

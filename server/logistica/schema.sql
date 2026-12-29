@@ -2,7 +2,13 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 -- Logistica Ultima: post finem. The state of the world. All of it.
 CREATE TABLE meta (k text PRIMARY KEY, v text NOT NULL);
-CREATE TABLE setting (k text PRIMARY KEY, v double precision NOT NULL);     -- this game's own numbers: see settings.py
+CREATE TABLE setting (                   -- everything the config programs know. newworld fills it from settings.py
+  k text PRIMARY KEY, ord int NOT NULL UNIQUE, section text NOT NULL, about text NOT NULL,
+  whole boolean NOT NULL, least double precision NOT NULL, most double precision NOT NULL,
+  standard double precision NOT NULL, v double precision NOT NULL,
+  fresh boolean NOT NULL DEFAULT false,  -- only matters when a world is made
+  under text REFERENCES setting DEFERRABLE INITIALLY DEFERRED,       -- must stay below this other one
+  CHECK (v BETWEEN least AND most), CHECK (standard BETWEEN least AND most), CHECK (NOT whole OR v = floor(v)));
 
 CREATE TABLE terrain (
   id smallint PRIMARY KEY, name text, cost real, farm real, wild real, forage real, hazard real);

@@ -162,20 +162,34 @@ beyond that stand idle. Free towns grow no feed.
 
 ## Horses
 
-`TAKE HORSES` means everybody rides, at double pace. It needs a horse each and nothing on
-wheels.
+`TAKE HORSES` means nobody walks. Everyone who is not driving a wagon needs a horse. Nobody
+rides and pushes a cart.
 
 `TAKE 2 WAGONS` takes two horses for each. A wagon holds 240, against 40 for a cart, and
-goes at a full walking pace. Each needs somebody to drive it. If the wagons are not there
+needs somebody to drive it. If the wagons are not there
 your steward builds them, 60 wood apiece.
 
-A horse eats five feed a day. On steppe and farmland it eats grass instead, except in deep
-winter. In forest, hills or desert it eats what you brought: four days' feed is always
+| | pace |
+|---|---|
+| on foot | 10 |
+| with any handcarts | 7 |
+| wagons, and somebody on foot beside them | 10 |
+| wagons, and everybody driving or riding | 15 |
+| everybody riding, no wagons | 20 |
+
+So `TAKE 4 MEN 1 WAGON HORSES` is a driver, his team and three riders, and does a march and a half a
+day.
+
+A horse eats five feed a day. On steppe and farmland it eats grass instead. In deep
+winter the grass is half as good, and it needs half its feed as well; without it, it goes at half
+pace but lives. In forest, hills or desert it eats what you brought: four days' feed is always
 packed if you have it, and `TAKE 200 FEED` puts more on the wagons. With nothing to eat
-horses slow to half pace, and after three days they start to die. Wagons without horses
+at all horses slow to half pace, and after three days they start to die. Wagons without horses
 are left by the road, with everything the others cannot carry.
 
-Horses breed slowly in a town that feeds them. Hungry men eat them.
+Horses breed slowly in a town that feeds them. If you let the feed run out in winter
+the herd shrinks, but a town with grass near it always keeps a few, usually four. Hungry
+men eat horses.
 
 ## Guns
 

@@ -41,14 +41,17 @@ CART_LOAD = 40                  # rations on a handcart
 
 # Horses. A wagon goes at a walk however much is on it.
 WAGON_LOAD, WAGON_WOOD, WAGON_TEAM = 240, 60, 2     # holds; takes to build; horses to pull it
-SPEED_WAGON = 10
+SPEED_WAGON = 10                # with somebody on foot beside them
+SPEED_CONVOY = 15               # with everybody driving or riding
 HORSE_EATS = 5                  # animal feed a day, where there is no grass
 HORSE_BAG = 4                   # days of feed a horse carries for itself
 HORSE_LASTS = 3                 # days it goes on with nothing to eat, at half pace. Then they start to die
 HORSE_MEAT = 100                # rations on one
 HORSE_BREED = .15               # foals a year for each horse, in a town that feeds them
 GRASSLAND = (STEPPE, FARM)
-GRASS_SEASON = .5               # how far into winter the grass lasts: 0, always; 1, only the summer half
+GRASS_SEASON = .5               # when winter grass begins: 0, never; 1, for the whole winter half
+WINTER_GRASS = .5               # what a horse gets from it, as a share of what it needs
+HORSE_HARDY = 4                 # horses that live through any winter on the grass round a town, with no feed at all
 
 # Farms, in a town that has a warlord. The steward fills one before he opens the next.
 FARM_WORKERS = 10               # the most that are any use on one

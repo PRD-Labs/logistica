@@ -993,8 +993,12 @@ def test_horses_eat_grass_or_feed_or_die(db, monkeypatch):
     assert b["feed"] == 40 - 4 * R.HORSE_EATS
     w.day = 360 + 350                                           # the dead of winter
     b = band(steppe); w.graze(b)
-    assert b["feed"] == 20
-    for _ in range(1 + R.HORSE_LASTS):
+    assert b["feed"] == 30                                      # winter grass is half a dinner
+    for _ in range(30):
+        w.graze(b)
+    assert b["feed"] == 0 and b["horses"] == 4 and w.speed(b) == R.SPEED_WAGON / 2 and not said    # slow, but alive
+    b = band(forest)
+    for _ in range(2 + R.HORSE_LASTS):
         w.graze(b)
     assert b["thin"] == 3 and b["horses"] == 4 and w.speed(b) == R.SPEED_WAGON / 2
     w.graze(b)
@@ -1043,36 +1047,123 @@ def test_horses_and_feed_can_be_traded_and_stolen(db, monkeypatch):
 
 
 def test_each_game_has_its_own_settings(db):
-    from logistica import settings as S
-    mine = D.connect(DSN)                                       # the menu commits
-    S.load(mine)
+    from logistica import book, config as C, settings as S
+    rs = C.rows(db)
+    assert [r["k"] for r in rs] == [r["k"] for r in S.catalogue()] and not C.changed(rs)
+    assert C.apply(rs, [("wagon_load", "300")]) == {"WAGON_LOAD": 300}
+    for bad in (("WAGON_LOAD", "many"), ("WAGON_LOAD", 1.5), ("WAGON_LOAD", 0), ("WAGON_LOAD", "nan"), ("WAGONS", 1), ("BREAK_AT", 5)):
+        with pytest.raises(C.Bad):
+            C.apply(rs, [("HORSE_EATS", 9), bad])
+    assert C.changed(rs) == {"WAGON_LOAD": 300}                 # all of them or none
+    mine = D.connect(DSN)                                       # the config program commits
     try:
-        assert S.check("wagon_load", "300") == ("WAGON_LOAD", 300)
-        for bad in (("WAGON_LOAD", "many"), ("WAGON_LOAD", 1.5), ("WAGON_LOAD", 0), ("WAGONS", 1), ("BREAK_AT", 5)):
-            with pytest.raises(S.Bad), mine.transaction():
-                S.change(mine, [("HORSE_EATS", 9), bad])
-        S.load(mine)
-        assert not S.changed()                                  # all of them or none
-        S.change(mine, [("WAGON_LOAD", 300), ("FARMS.FARMLAND", 7), ("START.food", 1234)])
+        C.save(mine, [("WAGON_LOAD", 300), ("FARMS.FARMLAND", 7), ("START.food", 1234)])
         R.WAGON_LOAD = 1
-        S.load(mine)                                              # as the next command will
-        assert (R.WAGON_LOAD, R.FARMS["FARMLAND"], R.START["food"]) == (300, 7, 1234)
-        p = Player(db, "CFG", "PRAGUE")
-        assert stock(db, p)["food"] == 1234
-        from logistica import book
+        S.load(mine)                                            # as the next command will
+        assert (R.WAGON_LOAD, R.FARMS["FARMLAND"], R.START["food"]) == (300, 7, 1234) and isinstance(R.WAGON_LOAD, int)
+        assert stock(db, Player(db, "CFG", "PRAGUE"))["food"] == 1234
         assert "holds 300" in book.help_pages()[1]              # the C64's help tells him so
-        said, keys = [], iter(["2", "10", "77", "", "S"])
-        S.menu(mine, lambda q: next(keys), said.append)
-        assert S.changed()["WAGON_LOAD"] == 77 and "Saved" in said[-1]
-        keys = iter(["2", "10", "5", "", "Q", "Y"])
-        S.menu(mine, lambda q: next(keys), said.append)
-        assert R.WAGON_LOAD == 77                               # thrown away
-        mine.execute("DELETE FROM setting")
-        S.load(mine)
-        assert not S.changed() and R.WAGON_LOAD == 240
-        assert all(S.check(n, v) for n, v in S.STANDARD.items())
+        with pytest.raises(C.Bad):
+            C.save(mine, [("WAGON_LOAD", 9)], dict(WAGON_LOAD=240))         # he was looking at an old page
+        mine.rollback()
+        names = list(C.sections(C.rows(mine)))
+        at = lambda k: next((str(names.index(s) + 1), str([r["k"] for r in part].index(k) + 1))
+                            for s, part in C.sections(C.rows(mine)).items() if k in [r["k"] for r in part])
+        said, keys = [], iter([*at("WAGON_LOAD"), "77", "", "S"])
+        C.menu(mine, lambda q: next(keys), said.append)
+        assert C.changed(C.rows(mine))["WAGON_LOAD"] == 77 and "Saved" in said[-1]
+        keys = iter([*at("WAGON_LOAD"), "5", "", "Q", "Y"])
+        C.menu(mine, lambda q: next(keys), said.append)
+        assert C.changed(C.rows(mine))["WAGON_LOAD"] == 77      # thrown away
     finally:
-        mine.execute("DELETE FROM setting")
-        S.load(mine)
+        mine.rollback()
+        mine.execute("UPDATE setting SET v=standard")
         mine.commit()
         mine.close()
+        S.lay()
+
+
+def test_the_config_programs_know_nothing(db):
+    """Not one setting is written into them: they show whatever the table holds."""
+    import http.client, json, threading
+    from logistica import config as C, settings as S
+    here = Path(C.__file__).parent
+    for f in ("config.py", "config.html"):
+        text = (here / f).read_text()
+        assert not [r["k"] for r in S.catalogue() if r["k"] in text or r["section"] in text or r["about"] in text]
+    mine = D.connect(DSN)
+    try:
+        mine.execute("INSERT INTO setting VALUES ('MADE_UP',999,'Nonsense','moons in the sky',true,0,9,1,1,false,null)")
+        mine.commit()
+        assert C.find(C.rows(mine), "made_up")["about"] == "moons in the sky"
+        s, address = C.server(mine)
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+        token = address.split("t=")[1]
+
+        def call(method, path, body=None, token=token, host=None):
+            c = http.client.HTTPConnection("127.0.0.1", s.server_port)
+            c.request(method, path, body and json.dumps(body), {"X-Token": token, "Host": host or f"127.0.0.1:{s.server_port}"})
+            r = c.getresponse()
+            return r.status, r.read()
+        code, got = call("GET", "/settings")
+        assert code == 200 and json.loads(got)[-1]["section"] == "Nonsense"
+        assert call("GET", "/")[0] == 403 and call("GET", "/?t=" + token)[0] == 200
+        assert call("GET", "/settings", token="x")[0] == 403 and call("GET", "/settings", host="evil.example")[0] == 403
+        assert call("POST", "/settings", dict(set=dict(MADE_UP=3), seen={}), token="x")[0] == 403
+        code, got = call("POST", "/settings", dict(set=dict(MADE_UP=3), seen=dict(MADE_UP=1)))
+        assert code == 200 and json.loads(got)[-1]["v"] == 3
+        for bad in (dict(set=dict(MADE_UP=10), seen={}), dict(set=dict(MADE_UP=2), seen=dict(MADE_UP=1)), dict(set=dict(NOPE=1), seen={})):
+            assert call("POST", "/settings", bad)[0] == 409
+        assert call("POST", "/settings", [1])[0] == 400
+        assert C.find(C.rows(mine), "MADE_UP")["v"] == 3
+        S.load(mine)                                            # the game does not mind a setting it has never heard of
+        s.shutdown(), s.server_close()
+    finally:
+        mine.rollback()
+        mine.execute("DELETE FROM setting WHERE k='MADE_UP'")
+        mine.commit()
+        mine.close()
+
+
+def test_a_driver_and_three_riders(db, monkeypatch):
+    safe_roads(monkeypatch)
+    p = Player(db, "CONVOY", "PRAGUE")
+    db.execute("UPDATE place SET wood=500, wagons=9, carts=9, horses=30, feed=9000, food=20000 WHERE id=%s", (p.seat["id"],))
+
+    def pace(**kw):
+        p.order(slip(p, ("HEAD", "EAST", 4), "RETURN", **kw))
+        turn(db, p)
+        w = World(db)
+        return w.party(db.execute("SELECT max(id) m FROM party WHERE owner=%s", (p.wid,)).fetchone()["m"]), w
+    for want, horses, kw in ((R.SPEED_CONVOY, 5, dict(men=4, wagons=1, flags=W.F_HORSE)), (R.SPEED_CONVOY, 4, dict(men=2, wagons=2)),
+                             (R.SPEED_WAGON, 2, dict(men=4, wagons=1)), (R.SPEED_HORSE, 4, dict(men=4, flags=W.F_HORSE)),
+                             (R.SPEED_CART, 2, dict(men=4, wagons=1, carts=1, flags=W.F_HORSE))):
+        b, w = pace(**kw)
+        assert (w.speed(b), b["horses"]) == (want, horses), (kw, p.texts[-1])
+    assert (R.SPEED_CONVOY, R.SPEED_WAGON, R.SPEED_HORSE, R.SPEED_CART) == (15, 10, 20, 7)
+    b, w = pace(men=4, wagons=1, flags=W.F_HORSE)
+    b["horses"] = 4
+    w.unhitch(b)
+    assert b["wagons"] == 1 and w.speed(b) == R.SPEED_WAGON     # one horse short: somebody walks
+
+
+def test_a_few_horses_outlive_any_blunder(db):
+    from logistica import db as D, engine as E
+    p = Player(db, "FOOL", "PRAGUE")
+
+    def winter(herd, pasture, feed=0, days=120):
+        db.execute("UPDATE place SET horses=%s, feed=%s, pasture=%s, food=1e6, work_farm=9, work_feed=0, work_wood=0, work_craft=0, work_build=1 WHERE id=%s",
+                   (herd, feed, pasture, p.seat["id"]))
+        db.execute("DELETE FROM place WHERE id<>%s", (p.seat["id"],))
+        for _ in range(days):
+            db.execute(E.ECONOMY, D.economy_numbers(350))       # midwinter, for months
+        return stock(db, p)
+    assert winter(40, True)["horses"] == pytest.approx(R.HORSE_HARDY, rel=.06)
+    assert winter(3, True)["horses"] >= 3                       # fewer than that, and none are lost
+    assert winter(40, False)["horses"] < 1                      # with no grass at all, nothing saves them
+    kept = winter(14, True, 9999, 10)                           # with feed in store, they all eat half of their need from it
+    assert kept["horses"] >= 14
+    left = 9999.0
+    for _ in range(10):
+        left = left * .995 - 14 * R.HORSE_EATS * (1 - R.WINTER_GRASS)
+    assert kept["feed"] == pytest.approx(left, rel=.01)

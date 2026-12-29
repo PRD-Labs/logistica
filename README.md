@@ -13,7 +13,7 @@ you what they saw. Nothing else ever tells you anything.
 |---|---|
 | `docs/MANUAL.md` | how to play; give this to players |
 | `docs/PROTOCOL.md` | the coded message, byte by byte |
-| `python -m logistica config` | change the numbers of one game |
+| `python -m logistica config gui` | change the numbers of one game |
 | `server/logistica/rules.py` | the standard value of every number |
 | `server/logistica/book.py` | what the C64 is told about the rules |
 | `build/logistica.d64` | the game disk |
@@ -97,23 +97,28 @@ lies. Players already seated do not move. The spacing is `PLAYTEST_APART` in
 
 ## Settings for one game
 
-    python -m logistica config
+    python -m logistica config gui        # a page in your browser
+    python -m logistica config            # a menu in the terminal
 
-is a menu of the numbers worth changing: farms and their crews, horses, feed, wagons,
-carts, wood, food, guns, ships, and what a new warlord starts with. Pick one, type a
-value, and `S` saves. The same from a script:
+Both show the same thing: paces, farms and their crews, horses, feed, wagons, carts, wood,
+food, guns, ships, and what a new warlord starts with. The page is served on this
+machine only, to whoever has the address it prints, until you press Ctrl-C. For a
+server somewhere else, use `--no-browser --port 8064` and the `ssh` line it prints.
+
+From a script:
 
     python -m logistica config list horse
     python -m logistica config set WAGON_LOAD 300 HORSE_EATS 4
     python -m logistica config reset WAGON_LOAD
     python -m logistica config export hard.json
-    python -m logistica newworld --wipe --config hard.json
 
-Settings are kept in that game's database, so two games can differ. They count from the
-next turn. A few, marked `[new worlds only]`, matter only when a world is made. `--wipe`
-takes the settings with it: export them first to keep them. Values outside a sane range
-are refused. To put another number from `rules.py` in the menu, add a line to `TABLE` in
-`settings.py`.
+Changes count from the next turn. A few settings matter only when a world is made; set
+them, then make the world with `newworld --wipe --keep`, or from a file with `newworld --config
+hard.json`. A plain `--wipe` goes back to the standard rules.
+
+Everything the config programs know is in the game's own database, in the table `setting`:
+names, descriptions, limits, standard values and this game's values. `newworld` fills it from
+`rules.py` and the list in `settings.py`. To offer another number, add a line there.
 
 ## Changing the game
 

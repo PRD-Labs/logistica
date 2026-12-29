@@ -26,7 +26,10 @@ def tables():
     return re.findall(r"^CREATE TABLE (\w+)", (HERE / "schema.sql").read_text(), re.M)
 
 
-def create_world(db, seed=None, wipe=False):
+def create_world(db, seed=None, wipe=False, pairs=()):
+    """pairs: [(setting, value)], where this game differs from the standard rules."""
+    from . import settings
+    rows = settings.ready(pairs)
     seed = seed if seed is not None else random.SystemRandom().randrange(2 ** 31)
     rng = random.Random(seed)
     w = np.load(DATA / "world.npz")
@@ -35,6 +38,7 @@ def create_world(db, seed=None, wipe=False):
         if wipe:                                # the game's own tables, and nothing else in the database
             cur.execute(f"DROP TABLE IF EXISTS {', '.join(tables())} CASCADE")
         cur.execute((HERE / "schema.sql").read_text())
+        settings.store(cur, rows)
         cur.executemany("INSERT INTO meta VALUES (%s,%s)",
                         [("day", str(R.FIRST_DAY)), ("seed", str(seed))])
         cur.executemany("INSERT INTO terrain VALUES (%s,%s,%s,%s,%s,%s,%s)",
@@ -73,7 +77,7 @@ def pasture(terrain, cell):
 def economy_numbers(day):
     """What economy.sql wants to know."""
     return dict(day=day, kept=R.WOOD_KEPT, wall=R.WALL_WOOD, arms=R.ARMS_WOOD, farms=[int(R.FARMS.get(t[0], 0)) for t in R.TERRAIN],
-                crew=R.FARM_WORKERS, first=R.FARM_FIRST, feed=R.FEED_YIELD, eats=R.HORSE_EATS, breed=R.HORSE_BREED, grass=R.GRASS_SEASON)
+                crew=R.FARM_WORKERS, first=R.FARM_FIRST, feed=R.FEED_YIELD, eats=R.HORSE_EATS, breed=R.HORSE_BREED, grass=R.GRASS_SEASON, winter=R.WINTER_GRASS, hardy=R.HORSE_HARDY)
 
 
 def seed_guns(rng, people, per100, make):
