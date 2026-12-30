@@ -5,6 +5,7 @@
 Needs an EMPTY scratch database:  LOGISTICA_TEST_DB="dbname=lu_test" pytest tests
 Everything in that database is destroyed.
 """
+import math
 import os
 import random
 import re
@@ -106,9 +107,9 @@ class Player:
                 self.book = int.from_bytes(cipher.signed(self.key, words)[1:3], "little")
             for env in cipher.dearmour(disks.from_petscii(disk.read("INBOX"))):
                 rep = W.unpack_report(cipher.unseal(self.key, env))
-                assert rep["book"] == self.book
                 if rep["serial"] <= self.serial:
                     continue                                    # disks repeat themselves
+                assert rep["book"] == self.book
                 assert rep["serial"] == self.serial + 1
                 self.serial = rep["serial"]
                 self.seat, self.day, self.lines = dict(self.peek(rep["h"]), h=rep["h"], id=self.cell(rep["h"]), shown=rep["books"]), rep["day"], rep["lines"]
@@ -1246,6 +1247,62 @@ def test_metal_comes_from_the_glass(db, monkeypatch):
     assert not db.execute("SELECT 1 FROM place WHERE metal>0 AND id<>%s", (p.seat["id"],)).fetchone()
 
 
+def test_rounds_under_the_glass_run_out(db, monkeypatch):
+    from logistica import db as D
+    safe_roads(monkeypatch)
+    # when the world is made
+    monkeypatch.setattr(R, "CITY_LAND", dict(R.CITY_LAND, AMERICAN=2, EUROPEAN=.5, ASIAN=0))
+    monkeypatch.setattr(R, "CITY_CHANCE", .5)
+    lay = lambda make: [D.seed_rounds(random.Random(i), make) for i in range(2000)]
+    assert all(lay(1)) and not any(lay(5)) and 400 < sum(map(bool, lay(3))) < 600
+    n = [d["3"] for d in lay(3) if d]
+    assert .5 * R.CITY_LEAST <= min(n) < 125 and 1425 < max(n) <= .5 * R.CITY_MOST
+    n = [d["1"] for d in lay(1)]
+    assert 2 * R.CITY_LEAST <= min(n) < 300 and 5900 < max(n) <= 2 * R.CITY_MOST
+    has = [r["rounds"] for r in db.execute("SELECT rounds FROM ruin").fetchall()]
+    assert any(has) and not all(has)
+    # digging them up
+    p, q = Player(db, "MOLE", "PRAGUE"), Player(db, "CROW", "PRAGUE")
+    w = World(db)
+    c = min(db.execute("SELECT cell FROM ruin").fetchall(), key=lambda r: g.days(r["cell"], p.seat["id"]))["cell"]
+    left = lambda: db.execute("SELECT rounds FROM ruin WHERE cell=%s", (c,)).fetchone()["rounds"]
+    ruin = lambda: db.execute("SELECT * FROM ruin WHERE cell=%s", (c,)).fetchone()
+    def party(who, men=30, gear={}, **kw):
+        b = w.launch(who.wid, "band", who.seat["id"], c, men=men, food=men * 60.0, plan=[[R.ARM, 0, 0], [R.RETURN, 0, 0]], belief=who.seat["id"], gear=gear, **kw)
+        db.execute("UPDATE party SET cell=%s, path=%s, step=0 WHERE id=%s", (c, [c], b["id"]))
+        return w.party(b["id"])
+    db.execute("""UPDATE ruin SET rounds='{"3": 1010}', per100=0 WHERE cell=%s""", (c,))
+    d = party(p)
+    got = []
+    for _ in range(400):
+        had = sum(v[1] for v in d["gear"].values())
+        w.dig_rounds(d, ruin())
+        got.append(sum(v[1] for v in d["gear"].values()) - had)
+        assert sum(left().values()) + sum(v[1] for v in d["gear"].values()) == 1010      # none made, none lost
+    assert sum(got[:30]) > sum(got[30:60]) and 0 in got[:60] and got.index(0) < 390
+    d["gear"], more = {}, 0
+    monkeypatch.setattr(R, "ROUNDS_DIG", 1)
+    w.dig_rounds(d, ruin())
+    assert left() == {}                                         # the city is empty
+    d["gear"] = {}
+    for _ in range(20):
+        w.scavenging(d)
+    assert d["gear"] == {} and left() == {}                     # and stays empty
+    # somebody else leaves some
+    e = party(q, gear={"1": [5, 300]})
+    w.do_arm(e, 0)
+    assert left() == {"1": 300} and e["gear"] == {"1": [5, 0]}
+    w.gone(party(q, gear={"3": [2, 80]}, goods=dict(kind=R.ROUNDS, make=1, n=50)), "died on the glass")
+    assert left() == {"1": 350, "3": 80}
+    f = party(q, men=2, gear={"3": [0, 10000]})
+    w.trim(f)                                                   # more than two men can carry
+    assert f["gear"]["3"][1] < 10000 and left()["3"] == 80 + 10000 - f["gear"]["3"][1]
+    w.dig_rounds(d, ruin())
+    assert d["gear"]["1"][1] == 350 and left() == {}            # and he finds them
+    # away from the glass, lost is lost
+    assert not w.bury(p.seat["id"], {"3": 50})
+
+
 def test_what_a_man_wears_and_what_it_weighs(db, monkeypatch):
     safe_roads(monkeypatch)
     p = Player(db, "KNIGHT", "PRAGUE")
@@ -1421,7 +1478,71 @@ def test_a_town_can_work_it_out_alone(db, monkeypatch):
     assert World(db).knows(stock(db, p), SUBJ("bows"))          # a game where everybody has always known
 
 
-def test_know_how_is_worth_having(db):
+def test_better_farming_level_by_level(db, monkeypatch):
+    a, b = two_neighbours(db, monkeypatch)
+    f, up = SUBJ("farming"), lambda n: R.upto("farming", n)
+    at = lambda p: R.level(stock(db, p)["knows"], "farming")
+    put = lambda p, n, **kw: db.execute("UPDATE place SET knows=%s, food=90000, study=-1, studied='{0,0,0,0,0,0}' WHERE id=%s", (up(n), p.seat["id"]))
+    assert R.level(up(7) | R.bit("heavy"), "farming") == 7 and R.level(up(3) | up(5), "farming") == 5 and up(20) == up(10) < 2 ** 31
+    # some free towns are further on than others
+    n = [R.level(r["knows"], "farming") for r in db.execute("SELECT knows FROM place").fetchall()]
+    assert n.count(1) > n.count(2) > n.count(3) > n.count(4) > 0 and max(n) <= R.FARMING_LEVELS
+    # two lessons, two levels, and the second is dearer
+    t = db.execute("SELECT id FROM place WHERE owner IS NULL LIMIT 1").fetchone()["id"]
+    db.execute("UPDATE place SET knows=%s, grudge='{}' WHERE id=%s", (up(3), t))
+    put(a, 1)
+    w = World(db)
+    assert "They farm well (level 3) here." in w.skills(w.place(t))
+    p = w.launch(a.wid, "band", a.seat["id"], t, men=10, food=5000.0, plan=[[R.LEARN, f, 0]] * 4 + [[R.RETURN, 0, 0]], belief=a.seat["id"])
+    p["cell"] = t
+    fees = []
+    for want in (2, 3):
+        had = p["food"]
+        assert w.lesson(p, R.LEARN, f) == math.ceil(600 * 1.25 ** (want - 1) * R.LESSON_TIME / 10)
+        fees.append(had - p["food"])
+        w.hold_ends(p)
+        assert R.level(p["lore"], "farming") == want
+        p["leg"], p["pc"] = "out", want - 1
+    assert fees == [math.ceil(600 * 1.25 * .2), math.ceil(600 * 1.25 ** 2 * .2)]
+    assert w.lesson(p, R.LEARN, f) is None                      # they can teach us no more
+    w.absorb(p, w.place(a.seat["id"]))
+    assert at(a) == 3
+    # study goes on from level to level
+    put(b, 1)
+    db.execute("UPDATE place SET pop=500, work_study=10, work_farm=0, work_feed=0, work_wood=0, work_craft=0, work_build=0 WHERE id=%s", (b.seat["id"],))
+    b.order(dict(op=W.STUDY, origin=b.seat["h"], what=f))
+    turn(db, a, b)
+    assert any("will study level 2 of better farming" in x for x in b.texts) and any("Studying level 2 of better farming" in x for x in b.lines), b.lines
+    turn(db, a, b, days=5)                                      # 300 days' work a day: 750, 937
+    assert at(b) == 3 and stock(db, b)["study"] == f, b.texts
+    assert any("knows level 3 of better farming now. They worked it out by themselves. They go on to level 4." in x for x in b.texts), b.texts
+    monkeypatch.setattr(R, "FARMING_LEVELS", 4)
+    turn(db, a, b, days=5)
+    assert at(b) == 4 and stock(db, b)["study"] == -1
+    monkeypatch.setattr(R, "FARMING_LEVELS", 10)
+    # one bargain, one level: and it ends when there is no more to tell
+    put(a, 3), put(b, 1)
+    db.execute("UPDATE place SET work_study=0, work_farm=10 WHERE id=%s", (b.seat["id"],))
+    a.order(offer(a, b.seat["id"], (R.TEACHING + f, 0, 1), (R.FOOD, 0, 100), every=10, men=2, cargo=40))
+    turn(db, a, b, days=20)
+    b.order(dict(op=W.DEAL, id=db.execute("SELECT id FROM route").fetchone()["id"], what=W.ACCEPT))
+    seen = set()
+    for _ in range(100):
+        turn(db, a, b)
+        seen.add(at(b))
+    assert seen == {1, 2, 3} and at(a) == 3 and not db.execute("SELECT open FROM route").fetchone()["open"]
+    assert any("has nothing more to learn from it" in x for x in a.texts) and any("has nothing more to learn from it" in x for x in b.texts), a.texts[-4:]
+    # a present, and a game where everybody starts at level 2
+    put(a, 5)
+    a.order(dict(op=W.SEND, origin=a.seat["h"], men=20, carts=20, cargo=700, steps=[(R.GO, a.h(b.seat["id"]), 0), (R.TEACH, f, 0), (R.TEACH, f, 0), (R.RETURN, 0, 0)]))
+    turn(db, a, b, days=40)
+    assert at(b) == 5, a.texts[-3:]
+    monkeypatch.setitem(R.KNOWN, "farming", 2)
+    w = World(db)
+    assert w.level(0, f) == 2 and w.special(up(2), R.SUBJECT) == [] and w.special(up(3), R.SUBJECT) == ["better farming (level 3)"]
+
+
+def test_know_how_is_worth_having(db, monkeypatch):
     from logistica import db as D, engine as E
     p = Player(db, "WISE", "PRAGUE")
     db.execute("DELETE FROM place WHERE id<>%s", (p.seat["id"],))
@@ -1433,6 +1554,13 @@ def test_know_how_is_worth_having(db):
         return s["food"], s["horses"] - 100
     (f0, h0), (f1, h1) = day(0), day(R.bit("farming") | R.bit("breeding"))
     assert f1 > f0 and h1 == pytest.approx(h0 * R.BREEDING_GAIN)
+    farm = lambda n: day(R.upto("farming", n))[0]
+    each = farm(1) - farm(0)
+    assert each > 0 and [farm(n) - farm(0) for n in (2, 5, 10)] == pytest.approx([2 * each, 5 * each, 10 * each])      # they add up
+    monkeypatch.setattr(R, "FARMING_LEVELS", 4)
+    assert farm(10) - farm(0) == pytest.approx(4 * each)
+    monkeypatch.setattr(R, "FARMING_GAIN", .2)
+    assert farm(1) - farm(0) == pytest.approx(2 * each)
     db.execute("UPDATE place SET knows=0, wood=900, pop=400 WHERE id=%s", (p.seat["id"],))
     p.order(slip(p, ("HEAD", "EAST", 1), "RETURN", men=4, wagons=2))
     turn(db, p)

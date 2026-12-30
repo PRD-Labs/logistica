@@ -104,7 +104,7 @@ The page has a second view, the **tech tree**: what comes from what, with every 
 link it belongs to. Give heavy armour some wood and a line appears; set a number to 0 and it
 goes. In the menu it is `T`.
 
-Both show the same thing: paces, farms and their crews, horses, feed, wagons, carts and how much of each thing they hold, wood,
+Both show the same thing: paces, rounds under the glass, farms and their crews, horses, feed, wagons, carts and how much of each thing they hold, wood,
 arms and armour, know-how, food, guns, ships, and what a new warlord starts with. The page is served on this
 machine only, to whoever has the address it prints, until you press Ctrl-C. For a
 server somewhere else, use `--no-browser --port 8064` and the `ssh` line it prints.
@@ -119,6 +119,14 @@ From a script:
 Changes count from the next turn. A few settings matter only when a world is made; set
 them, then make the world with `newworld --wipe --keep`, or from a file with `newworld --config
 hard.json`. A plain `--wipe` goes back to the standard rules.
+
+**Rounds under the glass** are laid down when the world is made, and nothing adds to them but
+players' losses. `CITY_CHANCE` is the chance that a city has any. `CITY_LAND.AMERICAN` and the
+five like it multiply that for each part of the world, by the make of its guns: Mexico and
+Canada count as American, Turkey as Asian. `CITY_LEAST` and `CITY_MOST` bound the number, times
+the same multiplier: at 2.5, a most of 3,000 is 7,500. `ROUNDS_DIG` is how easily they are
+found: the chance in a day that one digger finds any one of the boxes of 20 that are left. All
+but the last matter only for a new world. `status` shows how many are left.
 
 Everything the config programs know is in the game's own database, in the table `setting`:
 names, descriptions, limits, standard values and this game's values. The tree is in `tech` and

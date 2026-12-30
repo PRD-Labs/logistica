@@ -225,11 +225,14 @@ class World:
         if over > 0:
             rounds = min(left["rounds"], math.ceil(over * R.ROUNDS_PER_RATION))
             guns = min(left["guns"], math.ceil((over - rounds / R.ROUNDS_PER_RATION) / R.GUN_WEIGHT))
+            had = {k: v[1] for k, v in p["gear"].items()}
             for i, n in ((1, rounds), (0, guns)):
                 for k in sorted(p["gear"], key=lambda k: p["gear"][k][0]):      # from the makes they have fewest of
                     t = min(p["gear"][k][i], math.ceil(n))
                     p["gear"][k][i] -= t
                     n -= t
+            if rounds:
+                self.bury(p["cell"], {k: n - p["gear"][k][1] for k, n in had.items()})
             self.pool(p["gear"], {})
         backs = men * (R.BACK_MAX - R.BACK_LOAD)
         for i in list(p.get("stores") or {}):
@@ -267,7 +270,7 @@ class World:
 
     @staticmethod
     def list_guns(gear):
-        return ", ".join(f"{v[0]} {R.MAKES[int(k)].capitalize()} guns with {v[1]} rounds" for k, v in sorted(gear.items()) if v != [0, 0])
+        return ", ".join((f"{v[0]} {R.MAKES[int(k)].capitalize()} guns with {v[1]} rounds" if v[0] else f"{v[1]} {R.MAKES[int(k)].capitalize()} rounds") for k, v in sorted(gear.items()) if v != [0, 0])
 
     @staticmethod
     def list_stores(stores):
@@ -442,6 +445,7 @@ class World:
         """They will not be coming back, and nobody is told."""
         if why:
             self.log(f"{p['kind']} {p['num']} at {self.name(p['cell'])}: {why}", p["owner"])
+        self.bury(p["cell"], self.rounds_on(p))
         self.x("DELETE FROM report WHERE carrier=%s", p["id"])
         self.x("DELETE FROM party WHERE id=%s", p["id"])
         p["men"] = 0
@@ -457,6 +461,8 @@ class World:
         self.x("UPDATE warlord SET alive=false, party=NULL WHERE id=%s", wid)
         self.log(f"{w['name']} is finished", wid)
         self.x("DELETE FROM report WHERE warlord=%s AND delivered IS NULL", wid)
+        for p in self.q("SELECT p.* FROM party p JOIN ruin r USING (cell) WHERE p.owner=%s", wid):
+            self.bury(p["cell"], self.rounds_on(p))
         self.x("DELETE FROM party WHERE owner=%s", wid)
         self.x("DELETE FROM depot WHERE owner=%s", wid)
         self.x("UPDATE route SET open=false, willing=false WHERE a=%s OR b=%s", wid, wid)
@@ -514,19 +520,31 @@ class World:
     def knows(pl, i):
         return bool((pl["knows"] | R.known_to_all()) >> i & 1)
 
+    @staticmethod
+    def level(knows, i):
+        """How far along they are with a subject, counting what everybody knows."""
+        return R.level(knows | R.known_to_all(), R.SUBJECTS[i])
+
+    def special(self, knows, words):
+        """What they know beyond what everybody does, in the words of a table."""
+        return [words[s] + (f" (level {self.level(knows, i)})" if R.steps(s) > 1 else "") for i, s in enumerate(R.SUBJECTS)
+                if self.level(knows, i) > self.level(0, i)]
+
     def skills(self, pl):
-        """What a visitor would notice they can do, beyond what everybody can."""
-        can = [R.SKILL[s] for i, s in enumerate(R.SUBJECTS) if pl["knows"] >> i & 1 and not R.KNOWN[s]]
+        """What a visitor would notice they can do."""
+        can = self.special(pl["knows"], R.SKILL)
         return f" They {', '.join(can[:-1]) + ' and ' + can[-1] if len(can) > 1 else can[0]} here." if can else ""
 
     def gain(self, pl, bits, how):
         """A town learns something. Its warlord hears of it."""
-        new = bits & ~pl["knows"] & ~R.known_to_all()
+        now = pl["knows"] | bits
+        new = [i for i in range(len(R.SUBJECTS)) if self.level(now, i) > self.level(pl["knows"], i)]
         if not new:
             return
-        self.x("UPDATE place SET knows=knows|%s, study=CASE WHEN study>=0 AND (%s>>study)&1=1 THEN -1 ELSE study END WHERE id=%s", new, new, pl["id"])
+        done = pl["study"] in new and self.level(now, pl["study"]) >= R.steps(R.SUBJECTS[pl["study"]])
+        self.x("UPDATE place SET knows=%s, study=%s WHERE id=%s", now, -1 if done else pl["study"], pl["id"])
         if pl["owner"]:
-            what = " and ".join(R.SUBJECT[s] for i, s in enumerate(R.SUBJECTS) if new >> i & 1)
+            what = " and ".join(R.called(R.SUBJECTS[i], self.level(now, i)) for i in new)
             t, w = f"Day {self.day}. {pl['name']} knows {what} now. {how}", self.warlord(pl["owner"])
             if pl["id"] == w["seat"] and not w["party"]:
                 self.know(w["id"], t)
@@ -536,29 +554,38 @@ class World:
     def scholars(self):
         """Those who have found it out for themselves."""
         for pl in self.q("SELECT * FROM place WHERE owner IS NOT NULL AND study>=0 AND work_study>0"):
-            if pl["studied"][pl["study"]] >= R.STUDY_DAYS[R.SUBJECTS[pl["study"]]]:
-                self.gain(pl, 1 << pl["study"], "They worked it out by themselves. Set those hands to something else.")
+            i, s = pl["study"], R.SUBJECTS[pl["study"]]
+            n = self.level(pl["knows"], i) + 1
+            if n > R.steps(s):                          # somebody has changed the settings
+                self.x("UPDATE place SET study=-1 WHERE id=%s", pl["id"])
+            elif pl["studied"][i] >= R.study_days(s, n):
+                self.x("UPDATE place SET studied[%s]=studied[%s]-%s WHERE id=%s", i + 1, i + 1, R.study_days(s, n), pl["id"])
+                self.gain(pl, R.upto(s, n), "They worked it out by themselves. " + (f"They go on to level {n + 1}." if n < R.steps(s) else "Set those hands to something else."))
 
     @staticmethod
-    def lesson_days(i, men):
-        return max(1, math.ceil(R.STUDY_DAYS[R.SUBJECTS[i]] * R.LESSON_TIME / max(1, men)))
+    def lesson_days(i, men, n=1):
+        return max(1, math.ceil(R.study_days(R.SUBJECTS[i], n) * R.LESSON_TIME / max(1, men)))
 
     def lesson(self, p, verb, i):
         """Sit down to learn or to teach. Returns the days it will take, or None if it will not happen."""
         pl, what, wid = self.place(p["cell"]), R.SUBJECT[R.SUBJECTS[i]], p["owner"]
+        many = R.steps(R.SUBJECTS[i]) > 1
         no = lambda t: self.tell(p, f"Day {self.day}. {t}")
         if not pl:
             return no(f"There is nobody here to {'teach' if verb == R.TEACH else 'learn from'}.")
         if verb == R.TEACH:
-            if not p["lore"] >> i & 1:
+            ours, theirs = self.level(p["lore"], i), self.level(pl["knows"], i)
+            if not ours:
                 return no(f"None of us knows {what} well enough to teach it.")
-            if self.knows(pl, i):
-                return no(f"{pl['name']} knows all about {what} already.")
-            return self.lesson_days(i, p["men"])
-        if p["lore"] >> i & 1:
-            return no(f"We know {what} already.")
-        if not self.knows(pl, i):
+            if theirs >= ours:
+                return no(f"{pl['name']} knows " + (f"as much about {what} as we do." if many else f"all about {what} already."))
+            return self.lesson_days(i, p["men"], theirs + 1)
+        have, theirs = self.level(p["lore"] | self.home_lore(p), i), self.level(pl["knows"], i)
+        if not theirs:
             return no(f"Nobody at {pl['name']} knows {what}.")
+        if have >= theirs:
+            return no(f"{pl['name']} knows no more about {what} than we do." if many else f"We know {what} already.")
+        what = R.called(R.SUBJECTS[i], have + 1)
         before = R.BEFORE.get(R.SUBJECTS[i])
         if before and not (p["lore"] | self.home_lore(p)) & R.bit(before):
             return no(f"We could not follow it. First we must know {R.SUBJECT[before]}.")
@@ -567,12 +594,12 @@ class World:
         if not pl["owner"]:
             if wid in pl["grudge"]:
                 return no(f"{pl['name']} remembers what we did here. They will teach us nothing.")
-            fee = math.ceil(R.STUDY_DAYS[R.SUBJECTS[i]] * R.LESSON_FEE)
+            fee = math.ceil(R.study_days(R.SUBJECTS[i], have + 1) * R.LESSON_FEE)
             if p["food"] < fee:
                 return no(f"{pl['name']} will teach us {what} for {fee} rations, and we have {int(p['food'])}.")
             p["food"] -= fee
             self.x("UPDATE place SET food=food+%s WHERE id=%s", fee, pl["id"])
-        return self.lesson_days(i, p["men"])
+        return self.lesson_days(i, p["men"], have + 1)
 
     def home_lore(self, p):
         home = self.place(p["origin"])
@@ -784,9 +811,11 @@ class World:
                 for k in ("arms", *R.KIT):
                     win[k] += lose[k] if k == "metal" else lose[k] // 2
                 self.pool(win["gear"], lose["gear"])
+                lose["gear"] = {}
                 self.mix(win["stores"], lose["stores"])
                 if lose["goods"]:
                     self.unload(win, lose["goods"])
+                    lose["goods"] = None
                 self.unhitch(win)
                 if win["owner"]:
                     foe = self.warlord(lose["owner"])["name"] if lose["owner"] else "raiders"
@@ -919,12 +948,16 @@ class World:
             t = f"We dug for {self.day - p['leg_from']} days and have {self.haul(p)}."
         elif verb in (R.LEARN, R.TEACH):
             i, pl = p["plan"][p["pc"]][1], self.place(p["cell"])
-            what = R.SUBJECT[R.SUBJECTS[i]]
+            s = R.SUBJECTS[i]
             if verb == R.LEARN:
-                p["lore"] |= 1 << i
+                n = min(self.level(p["lore"] | self.home_lore(p), i) + 1, R.steps(s))
+                what = R.called(s, n)
+                p["lore"] |= R.upto(s, n)
                 t = f"We know {what} now. It took {self.day - p['leg_from']} days. Now it has to get home."
             elif pl:
-                self.gain(pl, 1 << i, f"{self.warlord(p['owner'])['name']}'s people taught them.")
+                n = min(self.level(pl["knows"], i) + 1, self.level(p["lore"], i))
+                what = R.called(s, n)
+                self.gain(pl, R.upto(s, n), f"{self.warlord(p['owner'])['name']}'s people taught them.")
                 t = f"We taught {pl['name']} {what}."
         elif verb == R.CUT:
             t = f"We cut for {self.day - p['leg_from']} days and have {int(p['wood'])} wood."
@@ -1380,8 +1413,16 @@ class World:
         self.tell(p, f"Day {self.day}. We have the {free[0]['name']}.")
 
     def do_arm(self, p, n):
-        """Hand over everything a town of yours can use, but what they eat, wear and hold."""
+        """Hand over everything a town of yours can use, but what they eat, wear and hold.
+        On the glass: bury the rounds, for whoever digs next."""
         pl = self.place(p["cell"])
+        rounds = {k: v[1] for k, v in p["gear"].items()}
+        if not pl and self.bury(p["cell"], rounds):
+            for v in p["gear"].values():
+                v[1] = 0
+            self.pool(p["gear"], {})
+            return self.tell(p, f"Day {self.day}. We buried " + ", ".join(f"{n} {R.MAKES[int(k)].capitalize()} rounds" for k, n in sorted(rounds.items()) if n) +
+                             f" {self.where(p['cell'], p['owner'])}. Whoever digs there may find them.")
         if not pl or pl["owner"] != p["owner"]:
             return self.tell(p, f"Day {self.day}. This is no place to leave guns. We kept them.")
         what = self.haul(p)
@@ -1404,12 +1445,43 @@ class World:
         if ruin:                                        # the more there were, the more there are to find
             n = p["men"] * R.GUN_FIND * ruin["per100"] / 100
             n = int(n) + (self.rng.random() < n % 1)
-            self.pool(p["gear"], {str(ruin["make"]): [n, n * self.rng.randint(10, 80)]})
+            self.pool(p["gear"], {str(ruin["make"]): [n, 0]})
+            self.dig_rounds(p, ruin)
             for i, e in enumerate(R.EXTRAS):
                 n = p["men"] * e.get("dig", 0)
                 self.mix(p["stores"], {str(i): min(int(n) + (self.rng.random() < n % 1), int(self.store_room(p, str(i))))})
             self.trim(p)
             p["metal"] += min(self.haul_room(p, "metal"), p["men"] * R.METAL_FIND * self.rng.uniform(.5, 1.5))
+
+    def dig_rounds(self, p, ruin):
+        """Each box left may be found today, by any of them. So a full city
+        gives something most days, and the last few boxes take luck."""
+        chance, left, found = 1 - (1 - R.ROUNDS_DIG) ** p["men"], ruin["rounds"], {}
+        for k, n in left.items():
+            boxes = sum(self.rng.random() < chance for _ in range(math.ceil(n / R.ROUNDS_BOX)))
+            found[k] = min(n, boxes * R.ROUNDS_BOX)
+        if any(found.values()):
+            self.pool(p["gear"], {k: [0, n] for k, n in found.items()})
+            self.x("UPDATE ruin SET rounds=%s WHERE cell=%s", json.dumps(self.mix(left, found, -1)), ruin["cell"])
+            if not left:
+                self.log(f"the last rounds under {ruin['name']} are dug up", p["owner"])
+
+    def bury(self, cell, rounds):
+        """{make: rounds} left behind. On the glass they lie there until somebody digs them up; anywhere else they are lost."""
+        rounds = {k: n for k, n in rounds.items() if n > 0}
+        ruin = rounds and self.one("SELECT * FROM ruin WHERE cell=%s", cell)
+        if ruin:
+            self.x("UPDATE ruin SET rounds=%s WHERE cell=%s", json.dumps(self.mix(ruin["rounds"], rounds)), cell)
+        return bool(ruin)
+
+    @staticmethod
+    def rounds_on(p):
+        """All they have, their merchandise too."""
+        out = {k: v[1] for k, v in p["gear"].items()}
+        if p["goods"] and p["goods"]["kind"] == R.ROUNDS:
+            k = str(p["goods"]["make"])
+            out[k] = out.get(k, 0) + int(p["goods"]["n"])
+        return out
 
     def store_room(self, p, i):
         """Room for more of one of the simple resources."""
@@ -1469,7 +1541,8 @@ class World:
         k, n = goods["kind"], int(goods["n"]) * sign
         if k >= R.TEACHING:                             # to teach it is not to forget it
             if n > 0:
-                self.gain(self.place(cell), 1 << k - R.TEACHING, "It came with the caravan.")
+                pl = self.place(cell)
+                self.gain(pl, self.taught(goods, pl["knows"]), "It came with the caravan.")
             return
         if k in (R.GUNS, R.ROUNDS):
             gear = self.pool(self.place(cell)["gear"], {str(goods["make"]): [n, 0] if k == R.GUNS else [0, n]})
@@ -1479,11 +1552,19 @@ class World:
         else:
             self.x(f"UPDATE place SET {R.COLUMN[k]}={R.COLUMN[k]}+%s WHERE id=%s", n, cell)
 
+    def taught(self, goods, knows):
+        """One bargain teaches one level, if the teacher has got that far. His own level is the `make` of his teaching."""
+        i = goods["kind"] - R.TEACHING
+        return R.upto(R.SUBJECTS[i], min(self.level(knows, i) + 1, goods["make"]))
+
+    def wares(self, pl, kind, make, n):
+        return dict(kind=kind, make=self.level(pl["knows"], kind - R.TEACHING) if kind >= R.TEACHING else make, n=n)
+
     def unload(self, p, goods):
         """Stolen goods go in with a band's own things."""
         k, n = goods["kind"], int(goods["n"])
         if k >= R.TEACHING:
-            p["lore"] |= 1 << k - R.TEACHING
+            p["lore"] |= self.taught(goods, p["lore"])
             return
         if k in (R.GUNS, R.ROUNDS):
             self.pool(p["gear"], {str(goods["make"]): [n, 0] if k == R.GUNS else [0, n]})
@@ -1591,7 +1672,7 @@ class World:
         if why:
             self.x("UPDATE route SET next_day=%s, open=%s WHERE id=%s", self.day + max(5, r["every"]), bool(r["every"]), r["id"])
             return self.send_news(r["a"], pl["id"], f"Day {self.day}. No caravan left {pl['name']} on bargain {r['id']}: {why}.")
-        goods = dict(kind=r["give"], make=r["give_make"], n=n)
+        goods = self.wares(pl, r["give"], r["give_make"], n)
         self.stock_add(pl["id"], goods, -1)
         pl = self.place(pl["id"])
         food = min(pl["food"], men * min(2 * days + 2, R.BACK_LOAD + carts * bread / men))
@@ -1610,10 +1691,16 @@ class World:
         if not pl or pl["owner"] != r["b"] or not r["willing"]:
             self.x("UPDATE route SET open=false WHERE id=%s", r["id"])
             return self.tell(p, f"Day {self.day}. {pl['name'] if pl else 'The place'} would not trade with us. Bargain {r['id']} is over.")
-        gave = p["goods"]
+        gave, home = p["goods"], self.place(r["a_town"])
+        for kind, best, pupil in ((r["give"], gave["make"], pl), (r["want"], self.level(pl["knows"], r["want"] - R.TEACHING) if r["want"] >= R.TEACHING else 0, home)):
+            if kind >= R.TEACHING and best and self.level(pupil["knows"], kind - R.TEACHING) >= best:
+                self.x("UPDATE route SET open=false WHERE id=%s", r["id"])
+                over = f"Day {self.day}. Bargain {r['id']} is over. {pupil['name']} has nothing more to learn from it about {R.SUBJECT[R.SUBJECTS[kind - R.TEACHING]]}, and nothing changed hands."
+                self.send_news(r["b"], pl["id"], over)
+                return self.tell(p, over)
         got = min(self.stock(pl, r["want"], r["want_make"]), int(r["want_n"] * gave["n"] / r["give_n"]))
         self.stock_add(pl["id"], gave, 1)
-        p["goods"] = dict(kind=r["want"], make=r["want_make"], n=got) if got else None
+        p["goods"] = self.wares(pl, r["want"], r["want_make"], got) if got else None
         if got:
             self.stock_add(pl["id"], p["goods"], -1)
         if not r["every"]:
@@ -1671,12 +1758,14 @@ class World:
         if o["op"] == W.STUDY:
             i, before = o["what"], R.BEFORE.get(R.SUBJECTS[o["what"]])
             what = R.SUBJECT[R.SUBJECTS[i]]
-            if self.knows(pl, i):
-                return f"{pl['name']} knows {what} already."
+            n = self.level(pl["knows"], i) + 1
+            if n > R.steps(R.SUBJECTS[i]):
+                return f"{pl['name']} knows " + (f"all there is to know about {what}." if n > 2 else f"{what} already.")
             if before and not self.knows(pl, R.SUBJECTS.index(before)):
                 return f"{pl['name']} cannot begin on {what} before it knows {R.SUBJECT[before]}."
             self.x("UPDATE place SET study=%s WHERE id=%s", i, pl["id"])
-            left, hands = R.STUDY_DAYS[R.SUBJECTS[i]] - pl["studied"][i], pl["pop"] * .06 * pl["work_study"]
+            what = R.called(R.SUBJECTS[i], n)
+            left, hands = R.study_days(R.SUBJECTS[i], n) - pl["studied"][i], pl["pop"] * .06 * pl["work_study"]
             return f"{pl['name']} will study {what}. " + (f"It should take them about {math.ceil(left / hands)} days." if hands >= 1 else
                                                           "But nobody is set to study.")
         if o["op"] == W.MAKE:
@@ -1768,7 +1857,7 @@ class World:
         lore = 0
         for v, a, _ in plan:
             if v == R.TEACH and self.knows(pl, a):
-                lore |= 1 << a
+                lore |= R.upto(R.SUBJECTS[a], self.level(pl["knows"], a))
             elif v == R.TEACH:
                 note += f" Nobody at {pl['name']} knows {R.SUBJECT[R.SUBJECTS[a]]}, so they have nothing to teach."
         belief = pl["belief"] or w["seat"]
@@ -1849,6 +1938,7 @@ class World:
         """When the clerk expects them, worked out from the slip alone. It must
         not lean on what only the server knows about unwalked ground."""
         home, pace, road, idle = at, 3 / 10 if p.get("ship") else 10 / self.speed(p), 0.0, 0
+        ours = (self.place(home) or dict(knows=0))["knows"]                  # his own town's know-how he may count on
         for verb, a, n in plan:
             if verb == R.RETURN:
                 break
@@ -1862,7 +1952,9 @@ class World:
                 road += n
                 at = (g.march(at, a - 1, math.ceil(n / pace)) or [at])[-1]
             elif verb in (R.LEARN, R.TEACH):
-                idle += self.lesson_days(a, p["men"])
+                n = min(R.steps(R.SUBJECTS[a]), self.level(ours, a) + (verb == R.LEARN)) or 1
+                idle += self.lesson_days(a, p["men"], n)
+                ours |= R.upto(R.SUBJECTS[a], n) if verb == R.LEARN else 0
             elif verb in (R.WAIT, R.HOLD, R.DIG, R.CUT):
                 idle += max(1, min(n, 120))
         road += g.days(at, home) * 1.3 * pace
@@ -2215,10 +2307,12 @@ class World:
             out.append((" ".join(f"{name} {seat['work_' + j]}" for name, j in jobs if seat["work_" + j]) + (
                 f". Making {R.MADE[seat['making']]}." if seat["work_craft"] else ""), dim))
         if home:
-            can = [R.SUBJECT[x] for i, x in enumerate(R.SUBJECTS) if seat["knows"] >> i & 1 and not R.KNOWN[x]]
+            can = self.special(seat["knows"], R.SUBJECT)
             t = f"We know {', '.join(can)}. " if can else ""
             if seat["study"] >= 0:
-                t += f"Studying {R.SUBJECT[R.SUBJECTS[seat['study']]]}: {min(99, int(100 * seat['studied'][seat['study']] / R.STUDY_DAYS[R.SUBJECTS[seat['study']]]))}% done."
+                i, s = seat["study"], R.SUBJECTS[seat["study"]]
+                n = min(self.level(seat["knows"], i) + 1, R.steps(s))
+                t += f"Studying {R.called(s, n)}: {min(99, int(100 * seat['studied'][i] / R.study_days(s, n)))}% done."
             if t:
                 out.append((t.strip(), dim))
         iron = [f"{n} {R.MAKES[int(k)].capitalize()} guns, {m} rounds." for k, (n, m) in sorted(seat["gear"].items())]

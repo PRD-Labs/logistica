@@ -92,18 +92,22 @@ ARMOUR_WEIGHT = dict(shields=2, medium=5, heavy=8)      # in rations. It rides o
 # learnt from people who have it, and then it has to walk home.
 SUBJECTS = ("bows", "wagons", "farming", "breeding", "medium", "heavy")
 SUBJECT = dict(bows="bows", wagons="wagons", farming="better farming", breeding="horse breeding", medium="medium armour", heavy="heavy armour")
-SKILL = dict(bows="make good bows", wagons="build wagons", farming="know how to farm", breeding="breed horses", medium="make medium armour",
+SKILL = dict(bows="make good bows", wagons="build wagons", farming="farm well", breeding="breed horses", medium="make medium armour",
              heavy="make heavy armour")
-STUDY_DAYS = dict(bows=500, wagons=800, farming=1500, breeding=1500, medium=2000, heavy=5000)      # of one person's time, with no teacher
+STUDY_DAYS = dict(bows=500, wagons=800, farming=600, breeding=1500, medium=2000, heavy=5000)       # of one person's time, with no teacher
 BEFORE = dict(heavy="medium")   # what must be known first
-KNOWN = dict.fromkeys(SUBJECTS, 0)                      # 1: everybody has always known it
+KNOWN = dict.fromkeys(SUBJECTS, 0)                      # 1: everybody has always known it. For farming: how many levels of it
 LESSON_TIME = .2                # with a teacher, as a share of that
 LESSON_FEE = .2                 # rations a free town wants, for each day of study it saves you
-FARMING_GAIN = 1.25             # farms where they know better farming, against the rest
+FARMING_LEVELS = 10             # better farming comes in so many levels, learnt one after another
+FARMING_ROOM = 20               # the most there can ever be
+FARMING_GAIN = .1               # what each of them adds to the yield of a farm
+FARMING_HARDER = 1.25           # each takes so many times longer than the one before
 BREEDING_GAIN = 3               # and herds where they know horse breeding
 # The chance that a free town of the right sort knows it: bows near forest,
 # breeding on grassland, farming on farmland, armour near the glass, wagons anywhere
 LORE = dict(bows=.35, wagons=.15, farming=.3, breeding=.25, medium=.3, heavy=.1)
+LORE_DEEPER = .5                # that a town which farms well knows one level more, and then one more again
 LORE_NEAR = 4                   # marches from the glass that count as near
 
 # What the old world left. Guns per head are the real figures for each country
@@ -117,6 +121,14 @@ POUCH = 40                      # rounds a gunman carries for nothing
 GUN_WEIGHT, ROUNDS_PER_RATION = 4, 50      # beyond that: a cart holds 10 guns or 2,000 rounds
 
 GUN_FIND = .05                  # guns a digger turns up a day on glass, where everyone once had one
+
+# Rounds under each glassed city, laid down when the world is made. Once they are
+# dug up there are no more, but for what somebody leaves there.
+CITY_CHANCE = .4                # that a city has any. What follows multiplies this, and how many there are
+CITY_LAND = dict(AMERICAN=2.5, LATIN=1, EUROPEAN=1, AFRICAN=.5, ASIAN=.4, PACIFIC=1)
+CITY_LEAST, CITY_MOST = 100, 3000
+ROUNDS_BOX = 20                 # they lie in boxes of so many
+ROUNDS_DIG = .001               # chance that one digger finds any one of the boxes left, in a day
 
 SHIPS = 40                      # in the whole world, and nobody can build one
 SHIP_MEN, SHIP_CARTS = 150, 60
@@ -185,12 +197,40 @@ def walks(kind):
     return kind == HERD or kind >= TEACHING
 
 
-def bit(subject):
-    return 1 << SUBJECTS.index(subject)
+# Know-how is kept as bits, one for each subject, and one more for each level of
+# farming past the first. Whoever has a level has all those below it, so putting
+# together what two people know is only an OR.
+
+def bit(subject, n=1):
+    return 1 << SUBJECTS.index(subject) if n == 1 else 1 << n + 6
+
+
+def steps(subject):
+    """How many levels there are of it."""
+    return int(FARMING_LEVELS) if subject == "farming" else 1
+
+
+def upto(subject, n):
+    """The first n levels."""
+    return sum(bit(subject, i) for i in range(1, min(int(n), steps(subject)) + 1))
+
+
+def level(bits, subject):
+    """How far somebody has got. 0: he knows nothing of it."""
+    return (bits & upto(subject, steps(subject))).bit_count()
+
+
+def study_days(subject, n):
+    """One person's time to work out level n, once he has the one before."""
+    return STUDY_DAYS[subject] * (FARMING_HARDER ** (n - 1) if steps(subject) > 1 else 1)
+
+
+def called(subject, n):
+    return f"level {n} of {SUBJECT[subject]}" if steps(subject) > 1 else SUBJECT[subject]
 
 
 def known_to_all():
-    return sum(bit(s) for s in SUBJECTS if KNOWN[s])
+    return sum(upto(s, KNOWN[s]) for s in SUBJECTS)
 
 
 def resource(kind):

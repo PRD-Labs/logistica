@@ -17,7 +17,7 @@ WITH c AS (
                    * CASE WHEN crews - floor(crews / crew) * crew < 1 THEN 0
                           ELSE first + (1 - first) * (crews - floor(crews / crew) * crew - 1) / greatest(crew - 1, 1) END
                  ELSE crews END * farm * 0.9 * season
-           * CASE WHEN ours AND knows & %(farming)s > 0 THEN %(farming_gain)s ELSE 1 END AS grown,
+           * CASE WHEN ours THEN 1 + %(farming_gain)s * length(replace((knows & %(farming)s)::bit(32)::text, '0', '')) ELSE 1 END AS grown,
          CASE WHEN ours AND wf + wh > 0 THEN wh / (wf + wh) ELSE 0 END AS share,
          CASE WHEN ours AND pasture AND %(winter)s > 0 THEN %(hardy)s ELSE 0 END AS hardy,       -- so many will live when the feed is gone
          CASE WHEN NOT ours OR pasture AND season >= %(grass)s THEN 0

@@ -49,8 +49,8 @@ def create_world(db, seed=None, wipe=False, pairs=()):
                 cp.write_row((c, int(terr[c]), int(mass[c]), round(la, 3), round(lo, 3)))
         rows = list(csv.DictReader(open(DATA / "places.csv")))
         guns = {r["country"]: (float(r["per100"]), int(r["make"])) for r in csv.DictReader(open(DATA / "guns.csv"))}
-        cur.executemany("INSERT INTO ruin VALUES (%s,%s,%s,%s)",
-                        [(int(r["cell"]), r["name"], *guns[r["country"]]) for r in rows if r["kind"] == "glass"])
+        cur.executemany("INSERT INTO ruin VALUES (%s,%s,%s,%s,%s)",
+                        [(int(r["cell"]), r["name"], *guns[r["country"]], json.dumps(seed_rounds(rng, guns[r["country"]][1]))) for r in rows if r["kind"] == "glass"])
         rows = [r for r in rows if r["kind"] == "town"]
         with cur.copy("COPY place (id,name,kind,pop,food,wood,arms,bows,shields,horses,walls,guard,per100,make,gear,stores,carts,timber,pasture,work_farm,work_wood,work_build) FROM STDIN") as cp:
             for r in rows:
@@ -81,7 +81,7 @@ def economy_numbers(day):
     return dict(day=day, kept=R.WOOD_KEPT, wall=R.WALL_WOOD, labour=[R.LABOUR[m] for m in R.MAKING], wood=[R.WOOD_IN.get(m, 0) for m in R.MAKING], metal=[R.METAL_IN.get(m, 0) for m in R.MAKING],
                 farms=[int(R.FARMS.get(t[0], 0)) for t in R.TERRAIN],
                 crew=R.FARM_WORKERS, first=R.FARM_FIRST, feed=R.FEED_YIELD, eats=R.HORSE_EATS, breed=R.HORSE_BREED, grass=R.GRASS_SEASON, winter=R.WINTER_GRASS, hardy=R.HORSE_HARDY,
-                everybody=R.known_to_all(), needs=[R.bit(m) if m in R.SUBJECTS else 0 for m in R.MAKING], farming=R.bit("farming"), farming_gain=R.FARMING_GAIN,
+                everybody=R.known_to_all(), needs=[R.bit(m) if m in R.SUBJECTS else 0 for m in R.MAKING], farming=R.upto("farming", R.FARMING_LEVELS), farming_gain=R.FARMING_GAIN,
                 breeding=R.bit("breeding"), breeding_gain=R.BREEDING_GAIN)
 
 
@@ -90,6 +90,14 @@ def seed_guns(rng, people, per100, make):
     n = people * per100 / 100 * R.OLD_WORLD_LEFT
     n = int(n) + (rng.random() < n % 1)
     return {str(make): [n, int(n * R.ROUNDS_PER_GUN * rng.uniform(.5, 1.5))]} if n else {}
+
+
+def seed_rounds(rng, make):
+    """What lies under one glassed city, for good."""
+    much = R.CITY_LAND[R.MAKES[make]]           # both likelier and more
+    if rng.random() >= R.CITY_CHANCE * much:
+        return {}
+    return {str(make): max(1, round(rng.randint(R.CITY_LEAST, R.CITY_MOST) * much))}
 
 
 def seed_stores(rng, people):
@@ -111,6 +119,10 @@ def seed_lore(rng, terr, towns, glass):
         bits = sum(R.bit(s) for s in R.SUBJECTS if rng.random() < R.LORE[s] and sort[s])
         for s, first in R.BEFORE.items():
             bits |= R.bit(first) if bits & R.bit(s) else 0
+        n = 1
+        while bits & R.bit("farming") and n < R.FARMING_LEVELS and rng.random() < R.LORE_DEEPER:
+            n += 1
+            bits |= R.bit("farming", n)
         if bits:
             out.append((bits, c))
     return out

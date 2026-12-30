@@ -11,13 +11,33 @@ the game's values over rules.py before it starts.
 To let umpires change something else, add a line to TABLE and make a world.
 """
 import copy
+import csv
 import zlib
+from collections import Counter
 from pathlib import Path
 from . import config, rules as R
 
 TERRAINS = [t[0] for t in R.TERRAIN if t[0] not in ("SEA", "GLASS")]
 NAMED = dict(food="rations", feed="animal feed", arms="spears", medium="medium armour", heavy="heavy armour")
 W, N = True, False              # whole numbers, or not
+
+
+
+def _lands():
+    """{make: which cities those are}, from the same files the world is made of."""
+    data = Path(__file__).resolve().parents[2] / "data"
+    with open(data / "guns.csv") as f:
+        make = {r["country"]: int(r["make"]) for r in csv.DictReader(f)}
+    with open(data / "places.csv") as f:
+        glass = [r["country"] for r in csv.DictReader(f) if r["kind"] == "glass"]
+    out = {}
+    for i, name in enumerate(R.MAKES[1:], 1):
+        most = Counter(c for c in glass if make[c] == i).most_common()
+        out[name] = f"the {sum(n for _, n in most)} cities with {name.capitalize()} guns (" + ", ".join(c for c, _ in most[:4]) + ("..." if len(most) > 4 else "") + ")"
+    return out
+
+
+LANDS = _lands()
 
 # name (THING.PART reaches into a table), whole, least, most, what it does, new worlds only, stays below
 TABLE = {
@@ -77,13 +97,17 @@ TABLE = {
         ("ARMOUR_GUNS", N, 0, 1, "share of that which is no good against guns"),
         *((f"ARMOUR_WEIGHT.{k}", N, 0, 100, f"weight of a {'shield' if k == 'shields' else 'suit of ' + k + ' armour'}, in rations") for k in R.ARMOUR_WEIGHT)],
     "Know-how": [
-        *((f"KNOWN.{k}", W, 0, 1, f"1: everybody has always known {n}. 0: it has to be learnt") for k, n in R.SUBJECT.items()),
-        *((f"STUDY_DAYS.{k}", N, 1, 1000000, f"days of one person's study to work out {n}, with no teacher") for k, n in R.SUBJECT.items()),
+        ("FARMING_LEVELS", W, 1, R.FARMING_ROOM, "levels of better farming, to be learnt one after another"),
+        ("FARMING_GAIN", N, 0, 10, "what each level adds to a farm's yield, as a share of it. With .1, level 5 gives half as much again"),
+        ("FARMING_HARDER", N, 1, 10, "each level takes this many times longer than the one before. 1: all the same"),
+        *((f"KNOWN.{k}", W, 0, R.FARMING_ROOM if k == "farming" else 1, f"levels of {n} everybody has always known. 0: none" if k == "farming" else
+           f"1: everybody has always known {n}. 0: it has to be learnt") for k, n in R.SUBJECT.items()),
+        *((f"STUDY_DAYS.{k}", N, 1, 1000000, f"days of one person's study to work out {'the first level of ' if k == 'farming' else ''}{n}, with no teacher") for k, n in R.SUBJECT.items()),
         ("LESSON_TIME", N, .001, 1, "how long it takes with a teacher, as a share of that"),
         ("LESSON_FEE", N, 0, 1000, "rations a free town wants, for each day of study it saves you"),
-        ("FARMING_GAIN", N, 1, 100, "what better farming multiplies a farm's yield by"),
         ("BREEDING_GAIN", N, 1, 100, "what horse breeding multiplies the number of foals by"),
         *((f"LORE.{k}", N, 0, 1, f"chance that a free town of the right sort knows {n}", True) for k, n in R.SUBJECT.items()),
+        ("LORE_DEEPER", N, 0, 1, "chance that a free town which knows some better farming knows a level more, and again for the next", True),
         ("LORE_NEAR", W, 0, 50, "marches from the glass within which a town may know about armour", True)],
     "Guns and ships": [
         ("OLD_WORLD_LEFT", N, 0, 1, "the share of today's guns that are left", True),
@@ -93,6 +117,12 @@ TABLE = {
         ("GUN_FIND", N, 0, 10, "guns a digger finds in a day on glass, where everyone once had one"),
         ("SHIP_MEN", W, 1, 10000, "people a ship holds"),
         ("SHIP_CARTS", W, 0, 10000, "carts a ship holds. A wagon counts as three")],
+    "Rounds under the glassed cities": [
+        ("CITY_CHANCE", N, 0, 1, "chance that a city has any, before the six below", True),
+        *((f"CITY_LAND.{k}", N, 0, 100, f"times that chance, and times the quantity, in {LANDS[k]}. 0: none have any", True) for k in R.CITY_LAND),
+        ("CITY_LEAST", W, 1, 1000000, "the fewest in a city that has any, before the same six", True, "CITY_MOST"),
+        ("CITY_MOST", W, 2, 1000000, "the most in a city, before the same six", True),
+        ("ROUNDS_DIG", N, 0, 1, "chance in a day that one digger finds any one of the boxes of 20 still there. The fewer are left, the fewer they find")],
     "A new warlord starts with": [
         *((f"START.{k}", W, lo, 9 if k == "walls" else 1000000, what) for k, lo, what in (
             ("pop", 50, "people"), ("food", 0, "rations"), ("feed", 0, "animal feed"), ("wood", 0, "wood"), ("carts", 0, "carts"),
@@ -125,11 +155,14 @@ TREE = {
     "grass": ("Grassland", "steppe and farmland"),
     "wood": ("Wood", "", ("forest", "CUT_IN", "a day for each man in it"), ("forest", "CUT_BY", "a day from a march away")),
     "metal": ("Metal", "", ("glass", "METAL_FIND", "a day for each digger")),
-    "guns": ("Guns and rounds", "nobody can make them", ("glass", "GUN_FIND", "a day for each digger"), (None, "GUN_POWER", "in a fight")),
+    "guns": ("Guns", "nobody can make them", ("glass", "GUN_FIND", "a day for each digger"), (None, "GUN_POWER", "in a fight")),
+    "rounds": ("Rounds under the glass", "and no more, ever", ("glass", "CITY_CHANCE", "chance a city has any"),
+               *((None, f"CITY_LAND.{k}", f"times both, {k.capitalize()} cities") for k in R.CITY_LAND),
+               (None, "CITY_LEAST", "at the fewest"), (None, "CITY_MOST", "at the most"), (None, "ROUNDS_DIG", "a day of each box, for one digger")),
     "feed": ("Animal feed", "", ("farms", "FEED_YIELD", "in place of one ration")),
     "horses": ("Horses", "", ("grass", "WINTER_GRASS", "of its needs from winter grass"), ("feed", "HORSE_EATS", "feed a day without grass"),
                (None, "HORSE_BREED", "foals a year")),
-    "farming": ("Better farming", "know-how", ("farms", "STUDY_DAYS.farming", "days of study"), (None, "KNOWN.farming", "known to all: 1"), (None, "FARMING_GAIN", "times the yield")),
+    "farming": ("Better farming", "know-how", (None, "FARMING_LEVELS", "levels"), ("farms", "FARMING_GAIN", "more yield from each"), (None, "STUDY_DAYS.farming", "days of study for the first"), (None, "FARMING_HARDER", "times that for each one after"), (None, "KNOWN.farming", "levels known to all")),
     "breeding": ("Horse breeding", "know-how", ("horses", "STUDY_DAYS.breeding", "days of study"), (None, "KNOWN.breeding", "known to all: 1"), (None, "BREEDING_GAIN", "times the foals")),
     "spear": _arms("arms", "Spear", "a weapon", (None, "SPEAR_POWER", "in a fight")),
     "bow": _arms("bows", "Bow", "a weapon", (None, "BOW_POWER", "in a fight"), (None, "BOW_WALL", "defending walls"), *_study("bows")),

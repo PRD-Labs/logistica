@@ -56,6 +56,7 @@ import os
 from . import book, config, disks, mail, manual, players, settings
 from .db import connect, create_world
 from .engine import World
+from . import rules as R
 from .rules import QUIET_AFTER
 
 
@@ -316,6 +317,11 @@ def main():
         w = World(db)
         print(f"engine {disks.game()[0]}, wordlist {book.version(db)}")
         print("day", w.day, "" if w.playtest() is None else "(playtest: new players start close together)")
+        ruins = [(r["make"], sum(r["rounds"].values())) for r in w.q("SELECT make, rounds FROM ruin")]
+        print(f"rounds under {sum(n > 0 for _, n in ruins)} of {len(ruins)} glassed cities, {sum(n for _, n in ruins)} in all")
+        for i, name in enumerate(R.MAKES[1:], 1):
+            here = [n for m, n in ruins if m == i]
+            print(f"  {name.capitalize():10} {sum(n > 0 for n in here):4} of {len(here):3} {sum(here):8}")
         for r in w.q("SELECT w.*, p.name seat_name, (SELECT count(*) FROM place WHERE owner=w.id) places, "
                      "(SELECT count(*) FROM party WHERE owner=w.id) parties FROM warlord w LEFT JOIN place p ON p.id=w.seat "
                      "ORDER BY renown DESC, id"):

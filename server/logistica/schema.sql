@@ -24,7 +24,8 @@ CREATE TABLE cell (                      -- land only; a missing id is water
   id int PRIMARY KEY, terrain smallint NOT NULL REFERENCES terrain, landmass int NOT NULL,
   lat real NOT NULL, lon real NOT NULL);
 
-CREATE TABLE ruin (cell int PRIMARY KEY REFERENCES cell, name text NOT NULL, per100 real NOT NULL, make int NOT NULL);   -- what the glass was called
+CREATE TABLE ruin (cell int PRIMARY KEY REFERENCES cell, name text NOT NULL, per100 real NOT NULL, make int NOT NULL,   -- what the glass was called
+  rounds jsonb NOT NULL DEFAULT '{}');     -- {make: rounds} still under it. None grow back
 
 CREATE TABLE warlord (
   id int PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
@@ -56,7 +57,7 @@ CREATE TABLE place (
   works double precision NOT NULL DEFAULT 0,
   work_farm int NOT NULL DEFAULT 7, work_feed int NOT NULL DEFAULT 1, work_wood int NOT NULL DEFAULT 1,
   work_craft int NOT NULL DEFAULT 0, work_build int NOT NULL DEFAULT 1, work_study int NOT NULL DEFAULT 0,
-  knows int NOT NULL DEFAULT 0,          -- one bit for each of rules.SUBJECTS
+  knows int NOT NULL DEFAULT 0,          -- bits: see rules.bit
   study int NOT NULL DEFAULT -1,         -- which one they are at, or -1
   studied double precision[] NOT NULL DEFAULT '{0,0,0,0,0,0}',       -- days of work put into each
   grudge int[] NOT NULL DEFAULT '{}',    -- warlords who have raided them: these are taught nothing

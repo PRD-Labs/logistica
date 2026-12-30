@@ -179,7 +179,7 @@ def help_pages():
     "Know-how has to be found, and has to walk home.\n\n\1TAKE 5 MEN 200 FOOD\nGO TO PRAGUE\nLEARN BOWS\nRETURN\1\n\n"
     "A free town wants food for it. A warlord wants a bargain:\n\n\1OFFER 300 FOOD FOR BOWS TEACHING\1\n\n"
     "TEACH BOWS, in place of LEARN, takes it to another town. STUDY BOWS is how a town works it out alone, with the hands you set to study: slowly.\n\n"
-    "There is: " + ", ".join(R.SUBJECT.values()) + ".",
+    "There is: " + ", ".join(R.SUBJECT.values()) + "." + (f" Farming has {R.FARMING_LEVELS} levels. Each takes a lesson of its own." if R.FARMING_LEVELS > 1 else ""),
 ]
 
 

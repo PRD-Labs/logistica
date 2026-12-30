@@ -58,7 +58,7 @@ Press `O`, then `N`, and write a slip, one step on each line:
 | `CUT n` | cut wood, in a forest or beside one |
 | `SETTLE` name | found a town. Needs 40 people and empty ground |
 | `BOARD` | take over a ship lying where they stand |
-| `ARM` | hand all their guns, rounds, wood and metal to a town of yours |
+| `ARM` | hand all their guns, rounds, wood and metal to a town of yours. On the glass: bury their rounds |
 | `RETURN` | come home. They do this anyway at the end of a slip |
 
 Who goes: `TAKE 20 MEN 10 SPEARS 5 CARTS 200 FOOD`, `TAKE HORSES`, `TAKE BOAT`,
@@ -237,6 +237,15 @@ study. It takes five times as long.
 
 Nobody can follow heavy armour who does not know medium armour.
 
+**Better farming has levels**, ten of them unless your umpire says otherwise. Each adds another tenth
+to what your farms grow, so level 5 gives half as much again. They come one at a time, and
+each takes longer than the last.
+
+* `LEARN BETTER FARMING` teaches the next level, if the town is ahead of you. Write it twice to stay for two.
+* Free towns differ: *They farm well (level 3) here.* The best teachers may live far away.
+* `TEACH` and each bargain raise a town by one level, never past the teacher's own.
+* `STUDY BETTER FARMING` goes on from one level to the next until you stop it.
+
 ## Arms and armour
 
 `MAKE BOWS` tells a town what the hands set to `ARMS` should make. It goes on until you say
@@ -268,6 +277,13 @@ Riders fight better in the open. At a wall they are only men.
 Nobody can make a gun or a cartridge any more. Every town has a fifth of what its
 people would own today, so America is flush and Japan has next to nothing. Digging
 on glass finds more, wherever there used to be many.
+
+Rounds are another matter. Some glassed cities have them and some have none, and it depends
+on where in the world you dig. The more there are, the more your diggers find in a day. A day
+without any may be bad luck, or the city may be empty: nobody can tell you which. **What has
+been dug up is gone for good.** The only rounds that will ever turn up there again are those
+somebody leaves: when a party dies on the glass, or cannot carry all it has, or is told to
+`ARM` there, which buries its rounds for the next digger, whoever he is.
 
 A gunman is worth nearly three men with spears, and every fight costs him 20
 rounds. He carries 40. Beyond that a cart holds 2,000 rounds, or 10 spare guns,
