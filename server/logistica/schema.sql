@@ -10,6 +10,13 @@ CREATE TABLE setting (                   -- everything the config programs know.
   under text REFERENCES setting DEFERRABLE INITIALLY DEFERRED,       -- must stay below this other one
   CHECK (v BETWEEN least AND most), CHECK (standard BETWEEN least AND most), CHECK (NOT whole OR v = floor(v)));
 
+CREATE TABLE tech (                      -- the tech tree, for the config programs. newworld fills it too
+  k text PRIMARY KEY, ord int NOT NULL UNIQUE, name text NOT NULL, about text NOT NULL);
+CREATE TABLE tech_link (                 -- one line of an item's recipe, or (needs null) something about the item itself
+  ord int PRIMARY KEY, item text NOT NULL REFERENCES tech, needs text REFERENCES tech,
+  setting text REFERENCES setting,       -- the number on it, if it has one. 0 there: the link is not there
+  words text NOT NULL,                   -- what the number counts
+  CHECK (item <> needs), CHECK (needs IS NOT NULL OR setting IS NOT NULL));
 CREATE TABLE terrain (
   id smallint PRIMARY KEY, name text, cost real, farm real, wild real, forage real, hazard real);
 
@@ -39,6 +46,9 @@ CREATE TABLE place (
   id int PRIMARY KEY REFERENCES cell, name text NOT NULL, kind text NOT NULL,   -- town, camp
   owner int REFERENCES warlord,
   pop double precision NOT NULL, food double precision NOT NULL, wood double precision NOT NULL DEFAULT 0, arms double precision NOT NULL DEFAULT 0,
+  bows double precision NOT NULL DEFAULT 0, shields double precision NOT NULL DEFAULT 0, medium double precision NOT NULL DEFAULT 0,
+  heavy double precision NOT NULL DEFAULT 0, metal double precision NOT NULL DEFAULT 0,
+  making int NOT NULL DEFAULT 0,         -- which of rules.MAKING the armourers are at
   carts int NOT NULL DEFAULT 0, timber real NOT NULL DEFAULT 0,     -- wood a man can cut in a day; 0: no forest within a march
   horses double precision NOT NULL DEFAULT 0, feed double precision NOT NULL DEFAULT 0, wagons int NOT NULL DEFAULT 0,
   pasture boolean NOT NULL DEFAULT false,                          -- grass within a march
@@ -52,7 +62,7 @@ CREATE TABLE place (
   belief int,                            -- where the steward THINKS the warlord is
   last_word int NOT NULL DEFAULT 0, hungry int NOT NULL DEFAULT 0,
   CHECK (work_farm + work_feed + work_wood + work_craft + work_build = 10),
-  CHECK (pop >= 0 AND food >= 0 AND wood >= 0 AND arms >= 0 AND carts >= 0 AND horses >= 0 AND feed >= 0 AND wagons >= 0 AND guard >= 0));
+  CHECK (pop >= 0 AND food >= 0 AND wood >= 0 AND least(arms, bows, shields, medium, heavy, metal) >= 0 AND carts >= 0 AND horses >= 0 AND feed >= 0 AND wagons >= 0 AND guard >= 0));
 CREATE INDEX ON place (owner);
 
 CREATE TABLE depot (                     -- food buried by the road
@@ -66,6 +76,8 @@ CREATE TABLE party (                     -- everyone on the road
   kind text NOT NULL,                    -- courier, band, raiders
   plan jsonb NOT NULL DEFAULT '[]', pc int NOT NULL DEFAULT 0,   -- the order slip, and how far down it they are
   men int NOT NULL, arms int NOT NULL DEFAULT 0, carts int NOT NULL DEFAULT 0,
+  bows int NOT NULL DEFAULT 0, shields int NOT NULL DEFAULT 0, medium int NOT NULL DEFAULT 0, heavy int NOT NULL DEFAULT 0,
+  metal double precision NOT NULL DEFAULT 0,
   food double precision NOT NULL DEFAULT 0, wood double precision NOT NULL DEFAULT 0, mounted boolean NOT NULL DEFAULT false,
   horses int NOT NULL DEFAULT 0, wagons int NOT NULL DEFAULT 0, feed double precision NOT NULL DEFAULT 0,
   thin int NOT NULL DEFAULT 0,           -- days the horses have had nothing

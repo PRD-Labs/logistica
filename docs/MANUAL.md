@@ -52,14 +52,14 @@ Press `O`, then `N`, and write a slip, one step on each line:
 | `STORM` | take the place. Win and they stay as its garrison |
 | `RAID` | take what you can carry, and keep walking |
 | `HOLD n` | hold the road against everyone. At your own town, join its guard for good |
-| `DIG n` | search the glass for guns and rounds. It kills people |
+| `DIG n` | search the glass for guns, rounds and metal. It kills people |
 | `CUT n` | cut wood, in a forest or beside one |
 | `SETTLE` name | found a town. Needs 40 people and empty ground |
 | `BOARD` | take over a ship lying where they stand |
-| `ARM` | hand all their guns, rounds and wood to a town of yours |
+| `ARM` | hand all their guns, rounds, wood and metal to a town of yours |
 | `RETURN` | come home. They do this anyway at the end of a slip |
 
-Who goes: `TAKE 20 MEN 10 ARMS 5 CARTS 200 FOOD`, `TAKE HORSES`, `TAKE BOAT`,
+Who goes: `TAKE 20 MEN 10 SPEARS 5 CARTS 200 FOOD`, `TAKE HORSES`, `TAKE BOAT`,
 `TAKE SHIP`, `TAKE 100 WOOD`, `TAKE 10 GUNS 500 ROUNDS`. With nothing said, it is one man on foot.
 
 Other slips:
@@ -118,7 +118,7 @@ Two warlords can strike a bargain, once or as a standing route:
     EVERY 30 DAYS
     RETURN
 
-You can offer food, feed, horses, wood, arms, guns and rounds. Leave out `EVERY` to trade once.
+You can offer food, feed, horses, wood, metal, arms and armour, guns and rounds. Leave out `EVERY` to trade once.
 Add `SAY` lines if you want to explain yourself. The offer is made from the town
 the slip leaves from, and gets a number.
 
@@ -146,11 +146,24 @@ trade. Reports say where the forest lies.
 | a cart | 20 |
 | a wagon | 60 |
 | a raft, for each person on it | 5 |
-| a spear | 1 |
 | the next level of walls | 300, then 600, then 900.. |
 
-One wood weighs as much as one ration, so a cart carries 40. `TAKE 5 CARTS` uses the
-carts you have and builds the rest. Carts that come home are kept.
+`TAKE 5 CARTS` uses the carts you have and builds the rest. Carts that come home are kept.
+
+Anything can go on a cart or a wagon, mixed as you like. A cart with nothing else on it is
+filled by any one of these, and a wagon by six times as much:
+
+| | |
+|---|---|
+| food, feed, wood, metal | 40 |
+| spears, bows | 40 |
+| shields | 20 |
+| suits of medium armour | 8 |
+| suits of heavy armour | 5 |
+| guns | 10 |
+| rounds | 2,000 |
+
+So half a load of metal leaves room for half a load of wood.
 
 ## Farms
 
@@ -165,7 +178,7 @@ beyond that stand idle. Free towns grow no feed.
 `TAKE HORSES` means nobody walks. Everyone who is not driving a wagon needs a horse. Nobody
 rides and pushes a cart.
 
-`TAKE 2 WAGONS` takes two horses for each. A wagon holds 240, against 40 for a cart, and
+`TAKE 2 WAGONS` takes two horses for each. A wagon holds six times as much as a cart, and
 needs somebody to drive it. If the wagons are not there
 your steward builds them, 60 wood apiece.
 
@@ -190,6 +203,32 @@ are left by the road, with everything the others cannot carry.
 Horses breed slowly in a town that feeds them. If you let the feed run out in winter
 the herd shrinks, but a town with grass near it always keeps a few, usually four. Hungry
 men eat horses.
+
+## Arms and armour
+
+`MAKE BOWS` tells a town what the hands set to `ARMS` should make. It goes on until you say
+otherwise. A town starts on spears.
+
+| | takes | days of work | |
+|---|---|---|---|
+| `SPEARS` | 1 wood | 50 | better still against riders |
+| `BOWS` | 2 wood | 80 | best of all behind walls |
+| `SHIELDS` | 3 wood | 60 | light armour |
+| `MEDIUM ARMOUR` | 10 metal | 200 | |
+| `HEAVY ARMOUR` | 25 metal | 400 | |
+
+Metal comes from the glass and from nowhere else. Send people to `DIG`, and carts to bring it
+home. A party can `TAKE 100 METAL` to another town.
+
+To arm another town, `TAKE` more than your people can wear, with wheels to put it on, and
+`ARM` when they get there. They hand over all but what they are using.
+
+A man carries one weapon and wears one kind of armour. Armour stops some of the blows: the
+heavier, the more. It is little use against guns. Worn on the back it slows you like so
+many days' food, two for a shield, five for medium and eight for heavy, unless there is room
+for it on a cart or a wagon.
+
+Riders fight better in the open. At a wall they are only men.
 
 ## Guns
 

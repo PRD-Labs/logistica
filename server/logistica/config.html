@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <!-- Copyright (C) 2026 phaedra042. SPDX-License-Identifier: GPL-3.0-or-later
-     Knows nothing about the game: every name, text and number comes from /settings. -->
+     Knows nothing about the game: every name, text and number, and the shape
+     of the tree, comes from /settings. -->
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -36,21 +37,39 @@ h2+.row{border-top-width:1px;border-radius:8px 8px 0 0}.row:last-child{border-ra
 .back{font-size:13px;color:var(--mark);border-color:transparent;padding:5px 6px;text-align:left}
 .why{grid-column:1/-1;color:var(--bad);font-size:14px}.why:empty{display:none}
 #say{width:100%;margin:0;font-size:15px}#say:empty{display:none}#say.bad{color:var(--bad)}
+.tabs{display:flex;gap:2px;border:1px solid var(--line);border-radius:8px;padding:2px;background:var(--card)}
+.tabs button{border:0;padding:5px 12px}.tabs button[aria-pressed=true]{background:var(--go);color:var(--on);font-weight:600}
+#tree{padding:20px;overflow-x:auto}
+#board{position:relative;display:grid;gap:14px 52px;max-width:1700px;margin:auto;align-items:start}
+#board svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible}
+#board path{fill:none;stroke:var(--dim);stroke-opacity:.45;stroke-width:1.5}#board path.on{stroke:var(--go);stroke-opacity:1;stroke-width:2.5}
+#board svg.lit{z-index:1}#board svg.lit path:not(.on){stroke-opacity:0}
+.col{display:flex;flex-direction:column;gap:14px;position:relative}
+.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:11px 12px}
+.card.on{border-color:var(--go)}
+.card h3{font-size:15px;margin:0}.card p{margin:0;font-size:13px;color:var(--dim)}
+.need{display:grid;grid-template-columns:74px minmax(0,1fr);gap:8px;align-items:center;margin-top:7px;font-size:14px;line-height:1.25}
+.need input{padding:4px 7px;text-align:right;width:100%;font-variant-numeric:tabular-nums}
+.need input[aria-invalid=true]{border-color:var(--bad);outline-color:var(--bad)}.need.new input{background:var(--markbg);border-color:var(--mark)}
+.need.none{color:var(--dim)}
+[hidden]{display:none!important}
 @media(max-width:760px){.wrap{grid-template-columns:minmax(0,1fr);padding:14px}nav{position:static}.row{grid-template-columns:minmax(0,1fr) 110px}.back{grid-column:1/-1;justify-self:end}.back:empty{display:none}header{padding:12px 14px}}
 </style>
 <header>
   <h1>Settings of this game</h1>
+  <div class="tabs" id="tabs"><button id="aslist" aria-pressed="true">List</button><button id="astree" aria-pressed="false">Tech tree</button></div>
   <input id="find" type="search" placeholder="Find a setting" aria-label="Find a setting">
   <button id="load">Load a file</button><button id="keep">Save to a file</button>
   <button id="drop" disabled>Discard</button><button id="go" class="go" disabled>Save</button>
   <p id="say" role="status"></p>
 </header>
-<div class="wrap"><nav id="nav" aria-label="Sections"></nav><main id="main"></main></div>
+<div id="tree" hidden><div id="board"></div></div>
+<div class="wrap" id="list"><nav id="nav" aria-label="Sections"></nav><main id="main"></main></div>
 <input id="file" type="file" accept=".json,application/json" hidden>
 <script>
 "use strict";
 const $ = id => document.getElementById(id), token = new URLSearchParams(location.search).get("t");
-let rows = [], text = {};                       // text: what is typed in each box
+let rows = [], items = [], cards = {}, text = {};                       // text: what is typed in each box
 const el = (tag, cls, words) => { const e = document.createElement(tag); if (cls) e.className = cls; if (words !== undefined) e.textContent = words; return e };
 const show = v => String(+(+v).toPrecision(10));
 const val = r => text[r.k].trim() === "" ? NaN : Number(text[r.k]);
@@ -84,13 +103,62 @@ function draw() {
     }
     main.append(box);
   }
-  mark();
+  plant(); mark();
 }
+function plant() {                              // the same settings, where they stand in the tree
+  const board = $("board"); board.replaceChildren(); cards = {}; $("tabs").hidden = !items.length;
+  // a stage with a crowd in it gets more than one column
+  const stages = []; for (const t of items) (stages[t.column] ||= []).push(t);
+  const place = new Map(); let count = 0;
+  for (const s of stages) {
+    const tall = t => 2 + t.links.length, all = s.reduce((n, t) => n + tall(t), 0), n = Math.ceil(all / 24); let above = 0;
+    for (const t of s) { place.set(t, count + Math.min(n - 1, Math.floor((above + tall(t) / 2) / all * n))); above += tall(t) }
+    count += n;
+  }
+  board.style.gridTemplateColumns = `repeat(${count},minmax(0,1fr))`; board.style.minWidth = count * 232 + "px";
+  board.append(document.createElementNS("http://www.w3.org/2000/svg", "svg"));
+  const cols = Array.from({ length: count }, () => { const c = el("div", "col"); board.append(c); return c });
+  rows.forEach(r => r.also = []);
+  for (const t of items) {
+    const card = el("div", "card"); cards[t.k] = card; card.append(el("h3", "", t.name)); if (t.about) card.append(el("p", "", t.about));
+    for (const ln of t.links) {
+      const r = rows.find(o => o.k === ln.setting); if (!r) continue;
+      const box = el("label", "need"), inp = el("input"); inp.inputMode = "decimal"; inp.autocomplete = "off"; inp.value = text[r.k];
+      inp.title = `${r.about}. ${show(r.least)} to ${show(r.most)}, standard ${show(r.standard)}`; inp.setAttribute("aria-label", `${t.name}: ${r.about}`);
+      inp.oninput = () => { text[r.k] = inp.value; say(""); mark() };
+      box.append(inp, el("span", "", ln.words)); card.append(box); r.also.push({ box, inp });
+    }
+    const light = on => { for (const p of board.querySelectorAll("path")) if (p.dataset.from === t.k || p.dataset.to === t.k) p.classList.toggle("on", on); board.firstChild.classList.toggle("lit", on); card.classList.toggle("on", on) };
+    card.onmouseenter = card.onfocusin = () => light(true); card.onmouseleave = card.onfocusout = () => light(false);
+    cols[place.get(t)].append(card);
+  }
+}
+function wire() {                               // a line for every link whose number is not nothing
+  const board = $("board"), svg = board.querySelector("svg"); if (!svg || $("tree").hidden) return;
+  const at = board.getBoundingClientRect(), pairs = new Set(); svg.replaceChildren();
+  for (const t of items) for (const ln of t.links) {
+    const r = rows.find(o => o.k === ln.setting), id = ln.needs + " " + t.k;
+    if (!ln.needs || r && val(r) === 0 || pairs.has(id)) continue; pairs.add(id);
+    const a = cards[ln.needs].getBoundingClientRect(), b = cards[t.k].getBoundingClientRect();
+    const x = a.right - at.left, y = a.top + a.height / 2 - at.top, x2 = b.left - at.left, y2 = b.top + 20 - at.top, m = Math.max(24, (x2 - x) / 2);
+    const p = document.createElementNS("http://www.w3.org/2000/svg", "path"); p.setAttribute("d", `M${x},${y}C${x + m},${y} ${x2 - m},${y2} ${x2},${y2}`);
+    p.dataset.from = ln.needs; p.dataset.to = t.k; svg.append(p);
+  }
+}
+function view(tree) {
+  $("tree").hidden = !tree; $("list").hidden = tree; $("find").hidden = tree;
+  $("astree").setAttribute("aria-pressed", tree); $("aslist").setAttribute("aria-pressed", !tree); wire();
+}
+$("astree").onclick = () => view(true); $("aslist").onclick = () => view(false); addEventListener("resize", wire);
 function mark() {
   const words = $("find").value.trim().toLowerCase();
   for (const r of rows) {
     const w = wrong(r); r.whyBox.textContent = w; r.inp.setAttribute("aria-invalid", !!w);
-    r.row.classList.toggle("new", val(r) !== r.v);
+    r.row.classList.toggle("new", val(r) !== r.v); if (r.inp.value !== text[r.k]) r.inp.value = text[r.k];
+    for (const { box, inp } of r.also) {
+      if (inp.value !== text[r.k]) inp.value = text[r.k];
+      inp.setAttribute("aria-invalid", !!w); box.classList.toggle("new", val(r) !== r.v); box.classList.toggle("none", val(r) === 0);
+    }
     r.back.textContent = val(r) === r.standard ? "" : `Standard ${show(r.standard)}`; r.back.disabled = !r.back.textContent;
     r.row.hidden = !!words && !`${r.k} ${r.about} ${r.section}`.toLowerCase().includes(words); r.row.style.display = r.row.hidden ? "none" : "";
   }
@@ -99,9 +167,9 @@ function mark() {
     s.hidden = s.list.every(r => r.row.hidden); s.link.style.display = s.hidden ? "none" : "";
   }
   const n = edited().length; $("go").textContent = n ? `Save ${n} change${n > 1 ? "s" : ""}` : "Save";
-  $("go").disabled = !n || rows.some(wrong); $("drop").disabled = !n;
+  $("go").disabled = !n || rows.some(wrong); $("drop").disabled = !n; wire();
 }
-function take(list) { rows = list; text = {}; rows.forEach(r => text[r.k] = show(r.v)); draw() }
+function take(got) { rows = got.settings; items = got.tree; text = {}; rows.forEach(r => text[r.k] = show(r.v)); draw() }
 async function call(body) {
   const a = await fetch("/settings", { method: body ? "POST" : "GET", headers: { "X-Token": token }, body: body && JSON.stringify(body) });
   const got = await a.json().catch(() => ({ why: "the program did not answer properly" }));
@@ -113,7 +181,7 @@ $("go").onclick = async () => {
   $("go").disabled = true;
   try { take(await call({ set, seen })); say("Saved. " + (all ? "It counts when a new world is made." : "It counts from the next turn." + (late ? " Some only count when a new world is made." : ""))) }
   catch (e) {
-    if (!(e instanceof TypeError)) try { for (const n of await call()) { const r = rows.find(o => o.k === n.k); if (r) r.v = n.v } } catch {}   // show what is there now, keep what was typed
+    if (!(e instanceof TypeError)) try { for (const n of (await call()).settings) { const r = rows.find(o => o.k === n.k); if (r) r.v = n.v } } catch {}   // show what is there now, keep what was typed
     mark(); say(e instanceof TypeError ? "Not saved: the config program is not running any more." : "Not saved: " + e.message + ".", true);
   }
 };

@@ -6,7 +6,7 @@ from pathlib import Path
 from . import rules as R
 
 VERSION = 3
-SEND, WORK, RECALL, AMBITION, SPREAD, DEAL = range(1, 7)
+SEND, WORK, RECALL, AMBITION, SPREAD, DEAL, MAKE = range(1, 8)
 ACCEPT, END = 1, 2
 F_HORSE, F_BOAT, F_RIDER, F_SHIP, F_LEAD = 1, 2, 4, 8, 16
 PACK_SHIFT = 5                  # top three bits: days of food past two for the messenger who takes the order
@@ -102,7 +102,7 @@ def pack_orders(seq, orders, book=0, client=0):
         steps_ = bytes([len(steps_)]) + b"".join(bytes([v]) + u16(a) + u16(n) for v, a, n in steps_)
         if op == SEND:
             make = o.get("make", 0)
-            items += [(i, o[k]) for i, k in ((B.MEN, "men"), (B.ARMS, "arms"), (B.CARTS, "carts"), (B.FOOD, "cargo"), (B.WOOD, "wood"), (B.FEED, "feed"), (B.WAGONS, "wagons"),
+            items += [(i, o[k]) for i, k in ((B.MEN, "men"), (B.ARMS, "arms"), (B.CARTS, "carts"), (B.FOOD, "cargo"), (B.WOOD, "wood"), (B.FEED, "feed"), (B.WAGONS, "wagons"), *B.KIT.items(),
                                              (B.GUNS_OF + make if make else B.ANY_GUNS, "guns"),
                                              (B.ROUNDS_OF + make if make else B.ANY_ROUNDS, "rounds")) if o.get(k)]
             items += [(B.EXTRA + int(i), n) for i, n in o.get("stores", {}).items()]
@@ -111,7 +111,7 @@ def pack_orders(seq, orders, book=0, client=0):
             out += bytes([_BAND, o["num"]]) + _items(items) + steps_
         else:
             code, values, name = {WORK: (B.WORK, o.get("work"), ""), SPREAD: (B.TELL, (), ""), AMBITION: (B.WISH + o.get("kind", 0), (o.get("n", 0),), o.get("name", "")),
-                                  DEAL: (B.ACCEPT if o.get("what") == ACCEPT else B.END, (o.get("id", 0),), "")}[op]
+                                  MAKE: (B.MAKE + (o.get("what") or 0), (), ""), DEAL: (B.ACCEPT if o.get("what") == ACCEPT else B.END, (o.get("id", 0),), "")}[op]
             out += bytes([_COMMAND, code]) + u16(o.get("origin", 0)) + _items(items) + bytes([len(values)]) + b"".join(map(u16, values)) + pstr(name)
     return bytes(out)
 
@@ -135,7 +135,7 @@ def _unpack(r):
     from . import book as B
     shape = r.num(1)
     if shape == _SEND:
-        o = dict(op=SEND, origin=r.num(2), men=1, arms=0, carts=0, cargo=0, wood=0, feed=0, wagons=0, iron={}, stores={})
+        o = dict(op=SEND, origin=r.num(2), men=1, arms=0, carts=0, cargo=0, wood=0, bows=0, shields=0, medium=0, heavy=0, metal=0, feed=0, wagons=0, iron={}, stores={})
     elif shape == _BAND:
         o = dict(op=RECALL, num=r.num(1))
     elif shape == _COMMAND:
@@ -147,7 +147,7 @@ def _unpack(r):
     for _ in range(r.num(1)):
         i, n = r.num(1), r.num(2)
         flag = {B.RIDER: F_RIDER, B.HORSES: F_HORSE, B.BOAT: F_BOAT, B.SHIP: F_SHIP, B.LEAD: F_LEAD}.get(i)
-        field = {B.MEN: "men", B.ARMS: "arms", B.CARTS: "carts", B.FOOD: "cargo", B.WOOD: "wood", B.FEED: "feed", B.WAGONS: "wagons"}.get(i)
+        field = {B.MEN: "men", B.ARMS: "arms", B.CARTS: "carts", B.FOOD: "cargo", B.WOOD: "wood", B.FEED: "feed", B.WAGONS: "wagons", **B.KIT}.get(i)
         g = (R.GUNS, 0) if i == B.ANY_GUNS else (R.ROUNDS, 0) if i == B.ANY_ROUNDS else B.item_goods(i)
         if i == B.PACK:
             o["flags"] |= (min(max(n, 2), 9) - 2) << PACK_SHIFT
@@ -176,6 +176,8 @@ def _unpack(r):
             o.update(op=DEAL, id=one, what=ACCEPT if code == B.ACCEPT else END)
         elif code == B.TELL:
             o["op"] = SPREAD
+        elif B.MAKE <= code < B.MAKE + len(R.MAKING):
+            o.update(op=MAKE, what=code - B.MAKE)
         elif B.WISH < code <= B.WISH + max(R.AMBITIONS):
             o.update(op=AMBITION, kind=code - B.WISH, n=one, name=name)
         else:
@@ -216,12 +218,12 @@ def steps(r):
 
 
 def pack_good(kind, make=0, every=0):
-    return kind | make << 4 | every << 8
+    return kind | make << 5 | every << 8
 
 
 def good(a):
     """(kind, make) or None. Guns and rounds have a make, nothing else does."""
-    kind, make = a & 15, a >> 4 & 15
+    kind, make = a & 31, a >> 5 & 7
     if not R.FOOD <= kind < R.FIRST_EXTRA + len(R.EXTRAS) or (kind in (R.GUNS, R.ROUNDS)) != (1 <= make < len(R.MAKES)):
         return None
     return kind, make

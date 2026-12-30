@@ -4,7 +4,8 @@
 
 Neither knows anything about the game. What settings there are, what they
 mean, their limits, their order and their values are all rows of the table
-`setting` in the game's database. Do not write the name of one in here, or in
+`setting` in the game's database, and the tech tree is in `tech` and
+`tech_link` beside it. Do not write the name of one in here, or in
 config.html.
 """
 import hmac
@@ -27,6 +28,34 @@ def rows(db):
     if not db.execute("SELECT 1 FROM pg_attribute WHERE attrelid=to_regclass('setting') AND attname='under'").fetchone():
         return []
     return [dict(r) for r in db.execute("SELECT * FROM setting ORDER BY ord").fetchall()]
+
+
+def tree(db):
+    """The tech tree: [item], each with its links and its column: one past the last thing it needs."""
+    if not db.execute("SELECT to_regclass('tech_link') t").fetchone()["t"]:
+        return []
+    items = {r["k"]: dict(r, links=[], column=0) for r in db.execute("SELECT * FROM tech ORDER BY ord").fetchall()}
+    for r in db.execute("SELECT * FROM tech_link ORDER BY ord").fetchall():
+        items[r["item"]]["links"].append(dict(needs=r["needs"], setting=r["setting"], words=r["words"]))
+    for _ in items:                             # often enough for the longest chain, and a loop does no harm
+        for t in items.values():
+            t["column"] = min(len(items), max([items[ln["needs"]]["column"] + 1 for ln in t["links"] if ln["needs"]], default=0))
+    return list(items.values())
+
+
+def draw(items, rs):
+    """The tree as text. Returns (lines, the settings on it in the order they are numbered)."""
+    by, names, out, numbered = {r["k"]: r for r in rs}, {t["k"]: t["name"] for t in items}, [], []
+    for t in sorted(items, key=lambda t: t["column"]):
+        out.append(f"\n{t['name']}" + (f": {t['about']}" if t["about"] else ""))
+        for ln in t["links"]:
+            if ln["setting"]:
+                numbered.append(by[ln["setting"]])
+                v = numbered[-1]["v"]
+                out.append(f"  {len(numbered):3}  {show(v):>6} {ln['words']}" + (f"   <- {names[ln['needs']]}" if ln["needs"] and v else ""))
+            else:
+                out.append(f"               <- {names[ln['needs']]}")
+    return out, numbered
 
 
 def find(rs, name):
@@ -117,17 +146,37 @@ def line(r):
 
 def menu(db, ask=input, say=print):
     """Nothing is kept until he says so."""
-    rs = rows(db)
+    rs, items = rows(db), tree(db)
     db.commit()                                 # do not sit on a transaction while he thinks
     seen = {r["k"]: r["v"] for r in rs}
     todo = lambda: {r["k"]: r["v"] for r in rs if r["v"] != seen[r["k"]]}
     names = list(sections(rs))
+
+    def edit(r):
+        v = ask(f"{r['about']}: {show(r['v'])}, from {show(r['least'])} to {show(r['most'])}. New value, or * for the standard {show(r['standard'])}: ").strip()
+        if v:
+            try:
+                apply(rs, [(r["k"], r["standard"] if v == "*" else v)])
+            except Bad as e:
+                say(f"No: {e}.")
+
+    def choose(title, lines, here):
+        """Show a numbered list and change things on it until he has had enough."""
+        while True:
+            say("\n" + title + "\n" + "\n".join(lines()))
+            which = ask("\nWhich number? RETURN to go back: ").strip()
+            if not which:
+                return
+            if which.isdigit() and 1 <= int(which) <= len(here):
+                edit(here[int(which) - 1])
     try:
         while True:
             say("\nThe settings of this game\n")
             for i, s in enumerate(names, 1):
                 n = len(changed(sections(rs)[s]))
                 say(f"  {i}  {s}" + (f"  ({n} not standard)" if n else ""))
+            if items:
+                say("  T  The tech tree")
             pick = ask(f"\nA number, S to save{f' {len(todo())} changes' if todo() else ''}, or Q to quit: ").strip().upper()
             if pick == "S":
                 if not todo():
@@ -140,25 +189,12 @@ def menu(db, ask=input, say=print):
                     say(f"Not saved: {e}.")
             if pick == "Q" and (not todo() or ask("Throw your changes away? Y/N: ").strip().upper() == "Y"):
                 return
+            if pick == "T" and items:
+                choose("The tech tree", lambda: draw(items, rs)[0], draw(items, rs)[1])
             if not pick.isdigit() or not 1 <= int(pick) <= len(names):
                 continue
             here = sections(rs)[names[int(pick) - 1]]
-            while True:
-                say(f"\n{names[int(pick) - 1]}\n")
-                for i, r in enumerate(here, 1):
-                    say(f"  {i:2}  {line(r)}")
-                which = ask("\nWhich one? RETURN to go back: ").strip()
-                if not which:
-                    break
-                if not which.isdigit() or not 1 <= int(which) <= len(here):
-                    continue
-                r = here[int(which) - 1]
-                v = ask(f"{r['k']} is {show(r['v'])}, from {show(r['least'])} to {show(r['most'])}. New value, or * for the standard {show(r['standard'])}: ").strip()
-                if v:
-                    try:
-                        apply(rs, [(r["k"], r["standard"] if v == "*" else v)])
-                    except Bad as e:
-                        say(f"No: {e}.")
+            choose(names[int(pick) - 1] + "\n", lambda: [f"  {i:2}  {line(r)}" for i, r in enumerate(here, 1)], here)
     except (EOFError, KeyboardInterrupt):
         say("\nNothing was saved.")
 
@@ -196,9 +232,9 @@ def server(db, port=0):
             if u.path == "/" and self.allowed(parse_qs(u.query).get("t", [""])[0]):
                 self.answer(200, PAGE.read_bytes(), "text/html; charset=utf-8")
             elif u.path == "/settings" and self.allowed(self.headers.get("X-Token", "")):
-                rs = rows(db)
+                got = dict(settings=rows(db), tree=tree(db))
                 db.commit()
-                self.answer(200, rs)
+                self.answer(200, got)
             elif u.path not in ("/", "/settings"):
                 self.answer(404, b"", "text/plain")
 
@@ -209,7 +245,7 @@ def server(db, port=0):
             try:
                 got = json.loads(self.rfile.read(size))
                 save(db, got["set"].items(), got["seen"])
-                self.answer(200, rows(db))
+                self.answer(200, dict(settings=rows(db), tree=tree(db)))
             except Bad as e:
                 self.answer(409, dict(why=str(e)))
             except (ValueError, KeyError, AttributeError, TypeError):

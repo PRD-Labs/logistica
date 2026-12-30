@@ -401,7 +401,8 @@ def test_rounds_fit_only_their_own_make():
     g1 = {"1": [50, 1000]}
     assert w.gunners(g1, 30, fire=True) == 30 and g1 == {"1": [50, 400]}
     assert w.gunners(g1, 30) == 20                                     # and next time only twenty can shoot
-    assert w.power(100, 0, 60) > 3 * w.power(100, 0, 0)
+    bare = dict(arms=0, bows=0, shields=0, medium=0, heavy=0)
+    assert w.force(bare, 100, 60, (100, 0, False))[0] > 3 * w.force(bare, 100, 0, (100, 0, False))[0]
 
 
 def test_guns_weigh_and_bread_gives_way(db):
@@ -412,7 +413,7 @@ def test_guns_weigh_and_bread_gives_way(db):
     turn(db, p)
     b = db.execute("SELECT * FROM party WHERE owner=%s", (p.wid,)).fetchone()
     assert b["gear"]["1"][0] == 20 and b["gear"]["1"][1] == 5000
-    assert b["food"] + 20 <= 5 * R.CART_LOAD - (5000 - 800) / R.ROUNDS_PER_RATION + 20 * R.BACK_MAX
+    assert b["food"] + 20 <= 5 * R.CART_HOLDS['food'] - (5000 - 800) / R.ROUNDS_PER_RATION + 20 * R.BACK_MAX
     assert guns_of(p) == n - 20
 
 
@@ -700,7 +701,7 @@ def test_a_turn_by_hand(db, tmp_path, monkeypatch):
     done = tmp_path / "done" / f"turn-{now:05d}"
     assert manual.write_reports(db, tmp_path, done, read) == 3
     assert (done / "Order-BOB.D64").exists() and not (tmp_path / "Order-BOB.D64").exists() and (done / "report-cy.d64").exists()
-    assert on_disk(bob, (tmp_path / "report-bob.d64").read_bytes())[-1]["lines"][0] == "fields 5 feed 1 wood 1 arms 1 walls 2"
+    assert on_disk(bob, (tmp_path / "report-bob.d64").read_bytes())[-1]["lines"][0] == "fields 5 feed 1 wood 1 arms 1 walls 2. Making spears."
     (tmp_path / "order-bob.d64").write_bytes(disk(bob, 1, work))                        # he forgot to seal new ones
     assert manual.check(db, tmp_path)[0][0][3] is None
     manual.run(db, tmp_path)
@@ -775,7 +776,7 @@ def test_one_line_adds_a_resource(db, monkeypatch):
     w = World(db)                                               # digging, looting, handing over
     p = dict(men=20, carts=2, horses=0, wagons=0, feed=0, gear={}, stores={"0": 7}, food=0, wood=0, cell=b.seat["id"], owner=a.wid)
     kept = have(a)
-    w.absorb(dict(p, arms=0, goods=None, mounted=False), w.place(a.seat["id"]))
+    w.absorb(dict(p, arms=0, bows=0, shields=0, medium=0, heavy=0, metal=0, goods=None, mounted=False), w.place(a.seat["id"]))
     assert have(a) == {"0": kept["0"] + 7}
     dug, glass = 0, db.execute("SELECT cell FROM ruin").fetchall()
     c = min(glass, key=lambda r: g.days(r["cell"], a.seat["id"]))["cell"]
@@ -969,7 +970,7 @@ def test_wagons_carry_more_at_a_walk(db, monkeypatch):
     assert "we have not the wood to build more" in p.texts[-1] and "6 horses go with them" in p.texts[-1], p.texts[-1]
     w = World(db)
     b = w.party(b["id"])
-    assert w.speed(b) == R.SPEED_WAGON == 10 > R.SPEED_CART and w.hold(b) == 3 * R.WAGON_LOAD
+    assert w.speed(b) == R.SPEED_WAGON == 10 > R.SPEED_CART and w.room(dict(wagons=b['wagons']), 'food') == 720
     assert b["food"] > 550 and b["feed"] >= 100
     turn(db, p, days=20)
     s = stock(db, p)
@@ -982,7 +983,7 @@ def test_horses_eat_grass_or_feed_or_die(db, monkeypatch):
     w = World(db)
     steppe = db.execute("SELECT id FROM cell WHERE terrain=%s AND lat BETWEEN 40 AND 50 LIMIT 1", (R.STEPPE,)).fetchone()["id"]
     forest = db.execute("SELECT id FROM cell WHERE terrain=%s AND lat BETWEEN 40 AND 50 LIMIT 1", (R.FOREST,)).fetchone()["id"]
-    band = lambda cell, **k: dict(dict(men=4, carts=0, wagons=2, horses=4, feed=40.0, food=100.0, wood=0.0, thin=0, mounted=False, cell=cell, gear={},
+    band = lambda cell, **k: dict(dict(men=4, bows=0, arms=0, shields=0, medium=0, heavy=0, metal=0, carts=0, wagons=2, horses=4, feed=40.0, food=100.0, wood=0.0, thin=0, mounted=False, cell=cell, gear={},
                                        stores={}, goods=None, pack=2, ship=None, owner=p.wid, id=0, num=9, kind="band", route=None), **k)
     monkeypatch.setattr(w, "tell", lambda *a, **k: said.append(a[1]))
     said = []
@@ -1050,31 +1051,31 @@ def test_each_game_has_its_own_settings(db):
     from logistica import book, config as C, settings as S
     rs = C.rows(db)
     assert [r["k"] for r in rs] == [r["k"] for r in S.catalogue()] and not C.changed(rs)
-    assert C.apply(rs, [("wagon_load", "300")]) == {"WAGON_LOAD": 300}
-    for bad in (("WAGON_LOAD", "many"), ("WAGON_LOAD", 1.5), ("WAGON_LOAD", 0), ("WAGON_LOAD", "nan"), ("WAGONS", 1), ("BREAK_AT", 5)):
+    assert C.apply(rs, [("wagon_wood", "300")]) == {"WAGON_WOOD": 300}
+    for bad in (("WAGON_WOOD", "many"), ("WAGON_WOOD", 1.5), ("WAGON_WOOD", -1), ("WAGON_WOOD", "nan"), ("WAGONS", 1), ("BREAK_AT", 5)):
         with pytest.raises(C.Bad):
             C.apply(rs, [("HORSE_EATS", 9), bad])
-    assert C.changed(rs) == {"WAGON_LOAD": 300}                 # all of them or none
+    assert C.changed(rs) == {"WAGON_WOOD": 300}                 # all of them or none
     mine = D.connect(DSN)                                       # the config program commits
     try:
-        C.save(mine, [("WAGON_LOAD", 300), ("FARMS.FARMLAND", 7), ("START.food", 1234)])
-        R.WAGON_LOAD = 1
+        C.save(mine, [("WAGON_WOOD", 300), ("FARMS.FARMLAND", 7), ("START.food", 1234), ("WAGON_HOLDS.food", 301)])
+        R.WAGON_WOOD = 1
         S.load(mine)                                            # as the next command will
-        assert (R.WAGON_LOAD, R.FARMS["FARMLAND"], R.START["food"]) == (300, 7, 1234) and isinstance(R.WAGON_LOAD, int)
+        assert (R.WAGON_WOOD, R.FARMS["FARMLAND"], R.START["food"]) == (300, 7, 1234) and isinstance(R.WAGON_WOOD, int)
         assert stock(db, Player(db, "CFG", "PRAGUE"))["food"] == 1234
-        assert "holds 300" in book.help_pages()[1]              # the C64's help tells him so
+        assert "holds 301" in book.help_pages()[1]              # the C64's help tells him so
         with pytest.raises(C.Bad):
-            C.save(mine, [("WAGON_LOAD", 9)], dict(WAGON_LOAD=240))         # he was looking at an old page
+            C.save(mine, [("WAGON_WOOD", 9)], dict(WAGON_WOOD=60))         # he was looking at an old page
         mine.rollback()
         names = list(C.sections(C.rows(mine)))
         at = lambda k: next((str(names.index(s) + 1), str([r["k"] for r in part].index(k) + 1))
                             for s, part in C.sections(C.rows(mine)).items() if k in [r["k"] for r in part])
-        said, keys = [], iter([*at("WAGON_LOAD"), "77", "", "S"])
+        said, keys = [], iter([*at("WAGON_WOOD"), "77", "", "S"])
         C.menu(mine, lambda q: next(keys), said.append)
-        assert C.changed(C.rows(mine))["WAGON_LOAD"] == 77 and "Saved" in said[-1]
-        keys = iter([*at("WAGON_LOAD"), "5", "", "Q", "Y"])
+        assert C.changed(C.rows(mine))["WAGON_WOOD"] == 77 and "Saved" in said[-1]
+        keys = iter([*at("WAGON_WOOD"), "5", "", "Q", "Y"])
         C.menu(mine, lambda q: next(keys), said.append)
-        assert C.changed(C.rows(mine))["WAGON_LOAD"] == 77      # thrown away
+        assert C.changed(C.rows(mine))["WAGON_WOOD"] == 77      # thrown away
     finally:
         mine.rollback()
         mine.execute("UPDATE setting SET v=standard")
@@ -1088,6 +1089,9 @@ def test_the_config_programs_know_nothing(db):
     import http.client, json, threading
     from logistica import config as C, settings as S
     here = Path(C.__file__).parent
+    tree = C.tree(db)
+    assert {t["k"]: t["column"] for t in tree if t["k"] in ("glass", "metal", "heavy", "wagon")} == dict(glass=0, metal=1, heavy=2, wagon=3)
+    assert not [t["name"] for t in tree if f'"{t["k"]}"' in (here / "config.html").read_text() or f'"{t["name"]}"' in (here / "config.py").read_text()]
     for f in ("config.py", "config.html"):
         text = (here / f).read_text()
         assert not [r["k"] for r in S.catalogue() if r["k"] in text or r["section"] in text or r["about"] in text]
@@ -1096,6 +1100,16 @@ def test_the_config_programs_know_nothing(db):
         mine.execute("INSERT INTO setting VALUES ('MADE_UP',999,'Nonsense','moons in the sky',true,0,9,1,1,false,null)")
         mine.commit()
         assert C.find(C.rows(mine), "made_up")["about"] == "moons in the sky"
+        mine.execute("INSERT INTO tech VALUES ('moon',998,'Moon','far off'), ('cheese',999,'Cheese','')")
+        mine.execute("INSERT INTO tech_link VALUES (998,'cheese','moon','MADE_UP','wedges')")
+        mine.commit()
+        cheese = C.tree(mine)[-1]
+        assert (cheese["name"], cheese["column"], cheese["links"][0]["needs"]) == ("Cheese", 1, "moon")
+        number = next(ln.split()[0] for ln in C.draw(C.tree(mine), C.rows(mine))[0] if "wedges" in ln)
+        keys, said = iter(["T", number, "2", "", "Q", "Y"]), []
+        C.menu(mine, lambda q: next(keys), said.append)         # the text menu draws it too
+        drawn = [x for x in said if "wedges" in x]
+        assert "1 wedges   <- Moon" in drawn[0] and "2 wedges   <- Moon" in drawn[1]
         s, address = C.server(mine)
         threading.Thread(target=s.serve_forever, daemon=True).start()
         token = address.split("t=")[1]
@@ -1106,12 +1120,12 @@ def test_the_config_programs_know_nothing(db):
             r = c.getresponse()
             return r.status, r.read()
         code, got = call("GET", "/settings")
-        assert code == 200 and json.loads(got)[-1]["section"] == "Nonsense"
+        assert code == 200 and json.loads(got)["settings"][-1]["section"] == "Nonsense"
         assert call("GET", "/")[0] == 403 and call("GET", "/?t=" + token)[0] == 200
         assert call("GET", "/settings", token="x")[0] == 403 and call("GET", "/settings", host="evil.example")[0] == 403
         assert call("POST", "/settings", dict(set=dict(MADE_UP=3), seen={}), token="x")[0] == 403
         code, got = call("POST", "/settings", dict(set=dict(MADE_UP=3), seen=dict(MADE_UP=1)))
-        assert code == 200 and json.loads(got)[-1]["v"] == 3
+        assert code == 200 and json.loads(got)["settings"][-1]["v"] == 3
         for bad in (dict(set=dict(MADE_UP=10), seen={}), dict(set=dict(MADE_UP=2), seen=dict(MADE_UP=1)), dict(set=dict(NOPE=1), seen={})):
             assert call("POST", "/settings", bad)[0] == 409
         assert call("POST", "/settings", [1])[0] == 400
@@ -1120,6 +1134,8 @@ def test_the_config_programs_know_nothing(db):
         s.shutdown(), s.server_close()
     finally:
         mine.rollback()
+        mine.execute("DELETE FROM tech_link WHERE ord>900")
+        mine.execute("DELETE FROM tech WHERE ord>900")
         mine.execute("DELETE FROM setting WHERE k='MADE_UP'")
         mine.commit()
         mine.close()
@@ -1167,3 +1183,120 @@ def test_a_few_horses_outlive_any_blunder(db):
     for _ in range(10):
         left = left * .995 - 14 * R.HORSE_EATS * (1 - R.WINTER_GRASS)
     assert kept["feed"] == pytest.approx(left, rel=.01)
+
+
+def test_a_town_makes_what_it_is_told(db):
+    from logistica import db as D, engine as E
+    p = Player(db, "SMITH", "PRAGUE")
+    p.order(dict(op=W.MAKE, origin=p.seat["h"], what=R.MAKING.index("heavy")), dict(op=W.WORK, origin=p.seat["h"], work=[4, 0, 0, 6, 0]))
+    turn(db, p)
+    s = stock(db, p)
+    assert R.MAKING[s["making"]] == "heavy" and any("will make heavy armour. But we have no metal for it" in t for t in p.texts), p.texts
+    assert "Making heavy armour." in p.lines[0]
+    db.execute("DELETE FROM place WHERE id<>%s", (p.seat["id"],))
+
+    def make(what, wood, metal, days=1):
+        db.execute("UPDATE place SET pop=500, food=1e6, making=%s, wood=%s, metal=%s, arms=0, bows=0, shields=0, medium=0, heavy=0, timber=0 WHERE id=%s",
+                   (R.MAKING.index(what), wood, metal, p.seat["id"]))
+        for _ in range(days):
+            db.execute(E.ECONOMY, D.economy_numbers(150))
+        s = stock(db, p)
+        assert all(s[k] == 0 for k in R.MAKING if k != what)
+        return s[what], s["wood"], s["metal"]
+    assert make("heavy", 1000, 0) == (0, 1000, 0)               # no metal, no armour
+    n, wood, metal = make("heavy", 1000, 1000)
+    assert n == pytest.approx(500 * .6 * .6 / R.LABOUR["heavy"]) and wood == 1000 and metal == pytest.approx(1000 - n * R.METAL_IN["heavy"])
+    n, wood, metal = make("shields", 1000, 1000)
+    assert wood == pytest.approx(1000 - 3 * n) and metal == 1000 and n > 0      # shields are wood
+    assert make("medium", 0, 5, 20)[0] == pytest.approx(.5, abs=.01)            # half a suit's worth of metal
+    assert make("bows", 4, 0, 5)[0] == pytest.approx(2, abs=.01)
+
+
+def test_metal_comes_from_the_glass(db, monkeypatch):
+    safe_roads(monkeypatch)
+    p = Player(db, "RUST", "PRAGUE")
+    w = World(db)
+    c = min(db.execute("SELECT cell FROM ruin").fetchall(), key=lambda r: g.days(r["cell"], p.seat["id"]))["cell"]
+    band = w.launch(p.wid, "band", p.seat["id"], c, men=30, carts=20, food=2000.0, plan=[[R.GO, c, 0], [R.DIG, 0, 6], [R.RETURN, 0, 0]], belief=p.seat["id"])
+    db.execute("UPDATE party SET cell=%s, path=%s, step=0 WHERE id=%s", (c, [c], band["id"]))
+    turn(db, p, days=8)
+    m = db.execute("SELECT * FROM party WHERE id=%s", (band["id"],)).fetchone()
+    assert 150 < m["metal"] < 6 * 30 * R.METAL_FIND * 1.5 and m["men"] < 30, dict(m)
+    m = w.party(m["id"])
+    w.absorb(m, w.place(p.seat["id"]))
+    assert stock(db, p)["metal"] == pytest.approx(m["metal"])
+    assert not db.execute("SELECT 1 FROM place WHERE metal>0 AND id<>%s", (p.seat["id"],)).fetchone()
+
+
+def test_what_a_man_wears_and_what_it_weighs(db, monkeypatch):
+    safe_roads(monkeypatch)
+    p = Player(db, "KNIGHT", "PRAGUE")
+    db.execute("UPDATE place SET arms=9, bows=20, shields=9, medium=4, heavy=6, metal=50, carts=9, food=20000 WHERE id=%s", (p.seat["id"],))
+    p.order(slip(p, ("HEAD", "EAST", 4), "RETURN", men=12, arms=12, bows=5, shields=12, medium=3, heavy=6, metal=20))
+    turn(db, p)
+    b = World(db).party(db.execute("SELECT max(id) m FROM party").fetchone()["m"])
+    assert [b[k] for k in ("bows", "arms", "heavy", "medium", "shields", "metal")] == [5, 7, 6, 3, 3, 20], p.texts[-1]
+    assert "there is no room for the rest" in p.texts[-1] and "6 heavy armour" in p.texts[-1]
+    w = World(db)
+    man = lambda carts=0, **k: w.speed(dict(dict(men=1, carts=carts, mounted=False, food=2, wood=0, gear={}), **k))
+    assert man() == 10 > man(shields=1) > man(medium=1) > man(heavy=1)
+    assert man(1, heavy=1) == man(1) == R.SPEED_CART             # on a cart it costs nothing
+    s = stock(db, p)
+    assert (s["arms"], s["bows"], s["shields"], s["medium"], s["heavy"], s["metal"]) == (2, 15, 6, 1, 0, 30)
+
+
+def test_arms_decide_fights(db):
+    w = World(db)
+    side = lambda men=100, **k: dict(dict(men=men, arms=0, bows=0, shields=0, medium=0, heavy=0, mounted=False, gear={}, guard=0, walls=0), **k)
+    guns = lambda n: {"1": [n, n * 100]}
+    fight = lambda a, b, *t: w.battle(a, b, *t)
+    bare, spears, bows = (fight(side(**k), side())[0] for k in ({}, dict(arms=100), dict(bows=100)))
+    assert bare < spears < bows < fight(side(gear=guns(100)), side())[0]
+    assert fight(side(arms=100), side(mounted=True))[0] > spears                # against riders
+    assert fight(side(arms=100, mounted=True), side())[0] > spears
+    assert fight(side(arms=100, mounted=True), side(walls=1), 100)[0] == spears         # a horse is no use at a wall
+    assert fight(side(), side(bows=100, walls=1), 100)[1] / 1.2 == pytest.approx(100 * R.BOW_WALL)
+    kept = [fight(side(arms=100, **{k: 100}), side(arms=100))[2] for k in ("shields", "medium", "heavy")]
+    assert kept == [R.ARMOUR["shields"], R.ARMOUR["medium"], R.ARMOUR["heavy"]]
+    assert fight(side(heavy=100), side(gear=guns(100)))[2] == pytest.approx(R.ARMOUR["heavy"] * (1 - R.ARMOUR_GUNS))      # little use against guns
+    assert fight(side(shields=100, heavy=50), side())[2] == pytest.approx((R.ARMOUR["heavy"] + R.ARMOUR["shields"]) / 2)
+
+
+def test_a_cart_holds_anything_as_much_as_it_is_told(db, monkeypatch):
+    safe_roads(monkeypatch)
+    w = World(db)
+    load = lambda **k: dict(dict(men=1, carts=0, wagons=0, horses=0, food=0, wood=0, metal=0, feed=0, arms=0, bows=0, shields=0, medium=0, heavy=0,
+                                 gear={}, stores={}, goods=None, mounted=False, pack=2, ship=None, cell=db.execute("SELECT id FROM place LIMIT 1").fetchone()["id"]), **k)
+    for c, table in (("carts", R.CART_HOLDS), ("wagons", R.WAGON_HOLDS)):
+        for what, full in table.items():
+            free, _ = w.stow(load(**{c: 1}))
+            assert w.room(free, what) == pytest.approx(full)        # any resource at all
+    assert set(R.CART_HOLDS) == {"food", "feed", "guns", "rounds", "wood", "metal", *R.MAKING}
+    free, left = w.stow(load(carts=1, metal=20))
+    assert w.room(free, "wood") == 20 and not left["metal"]         # half full of metal, half free
+    monkeypatch.setitem(R.CART_HOLDS, "metal", 100)
+    free, _ = w.stow(load(carts=1, metal=50))
+    assert w.room(free, "food") == 20 and w.haul_room(load(carts=2), "metal") == 203       # and a little on his back
+    monkeypatch.setitem(R.CART_HOLDS, "metal", 0)
+    assert w.haul_room(load(carts=2), "metal") == 3                 # cannot go on a cart at all
+    monkeypatch.undo()
+    p = load(carts=1, metal=30, wood=30, shields=1)
+    w.trim(p)
+    assert (p["metal"], p["shields"]) == (30, 1) and p["wood"] == pytest.approx((1 - 30 / 40 - 1 / 20) * 40 + 3)
+    p = load(men=2, carts=1, arms=60, heavy=9)
+    w.trim(p)                                                       # two in hand and two worn; the rest ride as far as they can
+    assert p["arms"] == 42 and p["heavy"] == 2
+
+
+def test_a_wagon_load_of_arms_for_another_town(db, monkeypatch):
+    a, b = two_neighbours(db, monkeypatch)
+    summer(monkeypatch, True)
+    db.execute("UPDATE place SET owner=%s, last_word=%s WHERE id=%s", (a.wid, World(db).day, b.seat["id"]))
+    World(db).learn(a.wid, [dict(kind=W.OWN, cell=b.seat["id"], name="X", a=1)])
+    db.execute("UPDATE place SET arms=100, medium=20, metal=300, horses=8, wagons=2, feed=900 WHERE id=%s", (a.seat["id"],))
+    db.execute("UPDATE place SET arms=0, medium=0, metal=0 WHERE id=%s", (b.seat["id"],))
+    a.order(slip(a, ("GO", b.seat["id"]), "ARM", "RETURN", men=3, wagons=2, arms=63, medium=13, metal=150))
+    turn(db, a, days=25)
+    s = db.execute("SELECT * FROM place WHERE id=%s", (b.seat["id"],)).fetchone()
+    assert (int(s["arms"]), s["medium"], s["metal"]) == (60, 10, 150), a.texts      # they kept what they stood in
+    assert any("60 spears, 10 medium armour, 150 metal" in t for t in a.texts), a.texts

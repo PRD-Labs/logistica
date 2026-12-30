@@ -4,7 +4,7 @@
 #define NPHRASE 127
 #define MAX_STEPS 12
 #define LETTER 160
-#define BOOK_ROOM 2900
+#define BOOK_ROOM 3000
 #define SEAT_ROOM 500
 #define VERSION 3
 static const char phrases[]=
@@ -136,6 +136,6 @@ static const char phrases[]=
 "un\001"
 "il\001"
 ;
-#define BUILD 8
-#define BUILD_NAME "build 8"
+#define BUILD 10
+#define BUILD_NAME "build 10"
 #define UPDATE_ROOM 16400U

@@ -100,16 +100,20 @@ lies. Players already seated do not move. The spacing is `PLAYTEST_APART` in
     python -m logistica config gui        # a page in your browser
     python -m logistica config            # a menu in the terminal
 
-Both show the same thing: paces, farms and their crews, horses, feed, wagons, carts, wood,
-food, guns, ships, and what a new warlord starts with. The page is served on this
+The page has a second view, the **tech tree**: what comes from what, with every number on the
+link it belongs to. Give heavy armour some wood and a line appears; set a number to 0 and it
+goes. In the menu it is `T`.
+
+Both show the same thing: paces, farms and their crews, horses, feed, wagons, carts and how much of each thing they hold, wood,
+arms and armour, food, guns, ships, and what a new warlord starts with. The page is served on this
 machine only, to whoever has the address it prints, until you press Ctrl-C. For a
 server somewhere else, use `--no-browser --port 8064` and the `ssh` line it prints.
 
 From a script:
 
     python -m logistica config list horse
-    python -m logistica config set WAGON_LOAD 300 HORSE_EATS 4
-    python -m logistica config reset WAGON_LOAD
+    python -m logistica config set CART_HOLDS.metal 60 HORSE_EATS 4
+    python -m logistica config reset CART_HOLDS.metal
     python -m logistica config export hard.json
 
 Changes count from the next turn. A few settings matter only when a world is made; set
@@ -117,7 +121,8 @@ them, then make the world with `newworld --wipe --keep`, or from a file with `ne
 hard.json`. A plain `--wipe` goes back to the standard rules.
 
 Everything the config programs know is in the game's own database, in the table `setting`:
-names, descriptions, limits, standard values and this game's values. `newworld` fills it from
+names, descriptions, limits, standard values and this game's values. The tree is in `tech` and
+`tech_link` beside it. `newworld` fills it from
 `rules.py` and the list in `settings.py`. To offer another number, add a line there.
 
 ## Changing the game

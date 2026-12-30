@@ -162,28 +162,99 @@ class World:
                     v[1] -= use * R.ROUNDS_A_FIGHT
         return n
 
+    # -- what goes where -----------------------------------------------------
     @staticmethod
-    def weight(gear, men):
-        """What the ironmongery weighs, in rations."""
-        guns, rounds = sum(v[0] for v in gear.values()), sum(v[1] for v in gear.values())
-        return max(0, guns - men) * R.GUN_WEIGHT + max(0, rounds - R.POUCH * min(guns, men)) / R.ROUNDS_PER_RATION
+    def spares(p):
+        """Weapons and armour beyond one each: {kind: how many}. The best is worn."""
+        out = {}
+        for kinds in (("bows", "arms"), ("heavy", "medium", "shields")):
+            left = max(0, p["men"])
+            for k in kinds:
+                n = p.get(k, 0)
+                worn = min(n, left)
+                left -= worn
+                out[k] = n - worn
+        return out
 
-    def load(self, p):
-        """Everything on the carts that is not dinner."""
-        g_ = p.get("goods")
-        return self.weight(p.get("gear") or {}, max(1, p["men"])) + (g_["n"] * R.goods_weight(g_["kind"]) if g_ else 0) + \
-            sum(n * R.EXTRAS[int(i)]["weight"] for i, n in (p.get("stores") or {}).items()) + \
-            max(0, p.get("feed", 0) - self.nosebags(p))
+    def cargo(self, p, food):
+        """[(name, resource, amount)]: all that would rather ride, most precious first."""
+        men, gear, goods, spare = max(1, p["men"]), (p.get("gear") or {}).values(), p.get("goods"), self.spares(p)
+        guns, rounds = sum(v[0] for v in gear), sum(v[1] for v in gear)
+        out = [("guns", "guns", max(0, guns - men)), ("rounds", "rounds", max(0, rounds - R.POUCH * min(guns, men)))]
+        if goods and goods["kind"] != R.HERD:
+            out.append(("goods", R.resource(goods["kind"]), goods["n"]))
+        out += [(f"store {i}", R.EXTRAS[int(i)]["name"], n) for i, n in (p.get("stores") or {}).items()]
+        out += [("feed", "feed", max(0, p.get("feed", 0) - self.nosebags(p))), ("food", "food", food)]
+        out += [(f"spare {k}", k, n) for k, n in spare.items()]
+        out += [(f"worn {k}", k, p.get(k, 0) - spare[k]) for k in ("heavy", "medium", "shields")]
+        return out + [("metal", "metal", p.get("metal", 0)), ("wood", "wood", p.get("wood", 0))]
+
+    def stow(self, p, food=0):
+        """Load the wagons and the carts. Returns (how many are still empty, {name: what is left over})."""
+        free, left = {c: p.get(c, 0) for c in ("wagons", "carts")}, {}
+        for name, what, n in self.cargo(p, food):
+            for c in free:
+                full = R.holds(c, what)
+                if n > 0 and full:
+                    t = min(n, free[c] * full)
+                    free[c] -= t / full
+                    n -= t
+            left[name] = n if n > 1e-6 else 0
+        return free, left
+
+    @staticmethod
+    def room(free, what):
+        return sum(n * R.holds(c, what) for c, n in free.items())
+
+    @staticmethod
+    def aboard(p):
+        """Food that would rather ride: what is past two days' worth on each back."""
+        return max(0, p.get("food", 0) - p["men"] * R.BACK_LOAD)
+
+    def haul_room(self, p, what):
+        """Room for more wood or metal: on wheels, and a little on backs."""
+        free, left = self.stow(p, self.aboard(p))
+        return self.room(free, what) + max(0, p["men"] * 3 - left["wood"] - left["metal"])
+
+    def trim(self, p):
+        """Leave behind what neither wheels nor backs will take."""
+        if p["men"] <= 0 or self.terrain(p["cell"]) == R.SEA:
+            return
+        men, (_, left) = p["men"], self.stow(p, self.aboard(p))
+        over = left["guns"] * R.GUN_WEIGHT + left["rounds"] / R.ROUNDS_PER_RATION - men * R.BACK_LOAD
+        if over > 0:
+            rounds = min(left["rounds"], math.ceil(over * R.ROUNDS_PER_RATION))
+            guns = min(left["guns"], math.ceil((over - rounds / R.ROUNDS_PER_RATION) / R.GUN_WEIGHT))
+            for i, n in ((1, rounds), (0, guns)):
+                for k in sorted(p["gear"], key=lambda k: p["gear"][k][0]):      # from the makes they have fewest of
+                    t = min(p["gear"][k][i], math.ceil(n))
+                    p["gear"][k][i] -= t
+                    n -= t
+            self.pool(p["gear"], {})
+        backs = men * (R.BACK_MAX - R.BACK_LOAD)
+        for i in list(p.get("stores") or {}):
+            w = R.EXTRAS[int(i)]["weight"]
+            lost = max(0, left[f"store {i}"] - backs / w)
+            backs -= min(backs, left[f"store {i}"] * w)
+            self.mix(p["stores"], {i: math.ceil(lost)}, -1)
+        if left["feed"]:
+            p["feed"] -= left["feed"]
+        for k in ("bows", "arms", "heavy", "medium", "shields"):
+            if left[f"spare {k}"]:
+                p[k] -= math.ceil(left[f"spare {k}"])
+        over = left["wood"] + left["metal"] - men * 3
+        for k in ("wood", "metal"):
+            if over > 1e-6:
+                t = min(over, left[k])
+                p[k] -= t
+                over -= t
+        if "pack" in p:
+            p["food"] = min(p["food"], self.capacity(p))
 
     @staticmethod
     def nosebags(p):
         """Feed the horses carry for themselves."""
         return p.get("horses", 0) * R.HORSE_EATS * R.HORSE_BAG
-
-    @staticmethod
-    def hold(p):
-        """What goes on wheels."""
-        return p["carts"] * R.CART_LOAD + p.get("wagons", 0) * R.WAGON_LOAD
 
     @staticmethod
     def mix(a, b, sign=1):
@@ -195,28 +266,16 @@ class World:
         return a
 
     @staticmethod
+    def list_guns(gear):
+        return ", ".join(f"{v[0]} {R.MAKES[int(k)].capitalize()} guns with {v[1]} rounds" for k, v in sorted(gear.items()) if v != [0, 0])
+
+    @staticmethod
     def list_stores(stores):
         return ", ".join(f"{n} {R.EXTRAS[int(k)]['name']}" for k, n in sorted(stores.items()))
 
     def list_all(self, p):
-        return ", ".join(t for t in (self.list_guns(p["gear"]), self.list_stores(p["stores"])) if t)
-
-    @staticmethod
-    def list_guns(gear):
-        return ", ".join(f"{v[0]} {R.MAKES[int(k)].capitalize()} guns with {v[1]} rounds" for k, v in sorted(gear.items()) if v != [0, 0])
-
-    def lighten(self, p):
-        """Leave behind the iron they can no longer carry."""
-        room = p["men"] * R.BACK_LOAD + self.hold(p) + (10 ** 6 if self.terrain(p["cell"]) == R.SEA else 0)
-        for k in sorted(p["gear"], key=lambda k: p["gear"][k][0]):
-            v = p["gear"][k]
-            over = self.weight(p["gear"], p["men"]) - room
-            if over > 0:
-                v[1] -= min(v[1], math.ceil(over * R.ROUNDS_PER_RATION))
-            over = self.weight(p["gear"], p["men"]) - room
-            if over > 0:
-                v[0] -= min(v[0], math.ceil(over / R.GUN_WEIGHT))
-        self.pool(p["gear"], {})
+        kit = [f"{int(p[k])} {R.GOODS[i]}" for i, k in R.COLUMN.items() if k in R.KIT and p.get(k, 0) >= 1]
+        return ", ".join(t for t in (self.list_guns(p["gear"]), *kit, self.list_stores(p["stores"])) if t)
 
     def ships_at(self, cell):
         return self.q("SELECT s.* FROM ship s LEFT JOIN party p ON p.id=s.crew AND p.ship=s.id WHERE s.cell=%s AND p.id IS NULL "
@@ -239,9 +298,9 @@ class World:
         need = max(1, p["pop"] + p["guard"])
         if p["owner"] == wid:
             t = (f"{p['name']} holds. {number(p['pop'], 'souls')}, {number(p['food'], 'rations')} "
-                 f"({int(p['food'] / need)} days), {int(p['wood'])} wood, {p['carts']} carts, {int(p['arms'])} arms, "
+                 f"({int(p['food'] / need)} days), {int(p['wood'])} wood, {p['carts']} carts, {int(p['arms'])} spears, "
                  f"{int(p['horses'])} horses, {int(p['feed'])} feed, {p['wagons']} wagons, {p['guard']} guards, walls {p['walls']}.")
-            if p["gear"] or p["stores"]:
+            if self.list_all(p):
                 t += f" {self.list_all(p)}."
             for sh in self.ships_at(p["id"]):
                 t += f" The {sh['name']} lies in the harbour, and she floats."
@@ -269,15 +328,14 @@ class World:
         if p.get("thin") and (p["mounted"] or p.get("wagons")):
             base /= 2
         men = max(1, p["men"])
-        cart = max(0, self.hold(p) - self.load(p))
-        extra = (p["food"] + p["wood"] - cart) / men - (R.HORSE_FREE if p["mounted"] else R.BACK_LOAD)
+        _, left = self.stow(p, p["food"])
+        backs = left["food"] + left["metal"] + left["wood"] + sum(left[f"worn {k}"] * w for k, w in R.ARMOUR_WEIGHT.items())
+        extra = backs / men - (R.HORSE_FREE if p["mounted"] else R.BACK_LOAD)
         return base * (1 - R.BACK_DRAG * min(max(0, extra), R.BACK_MAX - R.BACK_LOAD))
 
     def capacity(self, p):
-        """Rations they can carry on top of their guns and cartridges."""
-        iron = self.load(p)
-        cap = p["men"] * p["pack"] + self.hold(p) - iron
-        cap -= min(p["wood"], max(0, self.hold(p) - iron))      # wood on backs goes on top, and slows them
+        """Rations they can carry with everything else they have."""
+        cap = p["men"] * p["pack"] + self.room(self.stow(p)[0], "food")
         if self.terrain(p["cell"]) == R.SEA:
             cap = max(cap, 0) + p["men"] * (R.SHIP_LOAD if p["ship"] else R.RAFT_LOAD)
         return max(0, cap)
@@ -301,7 +359,7 @@ class World:
         path = path or self.paths.find(origin, target, boat)
         if not path:
             return None
-        p = dict(owner=wid, num=self.free_num(wid) if wid else 0, kind=kind, plan=[], pc=0, men=1, arms=0,
+        p = dict(owner=wid, num=self.free_num(wid) if wid else 0, kind=kind, plan=[], pc=0, men=1, arms=0, bows=0, shields=0, medium=0, heavy=0, metal=0.0,
                  carts=0, food=0.0, wood=0.0, mounted=False, horses=0, wagons=0, feed=0.0, target_party=None, orders=None, letter=None,
                  pack=R.BACK_LOAD, gear={}, stores={}, ship=None, belief=None, hops=0, route=None, goods=None,
                  halted=None, leg="out", until_day=0, due=None)
@@ -372,13 +430,13 @@ class World:
 
     def save(self, p):
         self.x("UPDATE party SET men=%s,arms=%s,carts=%s,food=%s,wood=%s,mounted=%s,cell=%s,target=%s,path=%s,"
-               "step=%s,progress=%s,leg=%s,hunger=%s,until_day=%s,plan=%s,pc=%s,leg_from=%s,boat=%s,ship=%s,gear=%s,stores=%s,belief=%s,hops=%s,due=%s,halted=%s,goods=%s,orders=%s,horses=%s,wagons=%s,feed=%s,thin=%s WHERE id=%s",
+               "step=%s,progress=%s,leg=%s,hunger=%s,until_day=%s,plan=%s,pc=%s,leg_from=%s,boat=%s,ship=%s,gear=%s,stores=%s,belief=%s,hops=%s,due=%s,halted=%s,goods=%s,orders=%s,horses=%s,wagons=%s,feed=%s,thin=%s,bows=%s,shields=%s,medium=%s,heavy=%s,metal=%s WHERE id=%s",
                p["men"], p["arms"], p["carts"], p["food"], p["wood"], p["mounted"], p["cell"], p["target"],
                p["path"], p["step"], p["progress"], p["leg"], p["hunger"], p["until_day"],
                json.dumps(p["plan"]), p["pc"], p["leg_from"], p["boat"], p["ship"], json.dumps(p["gear"]), json.dumps(p["stores"]),
                p["belief"], p["hops"], p["due"], p["halted"], json.dumps(p["goods"]) if p["goods"] else None,
                json.dumps(p["orders"]) if isinstance(p["orders"], (list, dict)) else p["orders"],
-               p["horses"], p["wagons"], p["feed"], p["thin"], p["id"])
+               p["horses"], p["wagons"], p["feed"], p["thin"], *(p[k] for k in R.KIT), p["id"])
 
     def gone(self, p, why=""):
         """They will not be coming back, and nobody is told."""
@@ -490,10 +548,7 @@ class World:
         """No more riders or wagons than there are horses for. The rest stays by the road."""
         p["wagons"] = min(p["wagons"], p["horses"] // R.WAGON_TEAM, p["men"])
         p["mounted"] = bool(p["mounted"] and p["horses"] >= self.to_ride(p["men"], p["wagons"]))
-        if self.terrain(p["cell"]) != R.SEA:
-            p["feed"] = min(p["feed"], self.nosebags(p) + self.hold(p))
-            p["wood"] = min(p["wood"], self.hold(p) + p["men"] * 3)
-            p["food"] = min(p["food"], max(self.capacity(p), 0))
+        self.trim(p)
 
     def resupply(self, p):
         """Fill the packs wherever a friend keeps a larder."""
@@ -540,7 +595,7 @@ class World:
                 return self.gone(p, "died on the glass")
         self.resupply(p)
         points = 10 if here == R.SEA else self.speed(p)         # water carries carts, packs and horses alike
-        self.lighten(p)
+        self.trim(p)
         if p["food"] >= p["men"]:
             p["food"] -= p["men"]
             p["hunger"] = 0
@@ -567,8 +622,8 @@ class World:
                 else:
                     lost = sum(rng.random() < .05 * p["hunger"] * short for _ in range(p["men"]))
                     p["men"] -= lost
-                    p["arms"] = min(p["arms"], p["men"])
                     p["carts"] = min(p["carts"], p["men"])
+                    self.trim(p)
                     if p["men"] <= 0:
                         return self.gone(p, "starved to the last man")
         self.graze(p)
@@ -646,24 +701,23 @@ class World:
                 if small is p:
                     return True
             elif big["men"] >= 4 and small["men"] >= 4 and "band" in (big["kind"], small["kind"]):
-                a, b = self.strength(big), self.strength(small)
+                a, b, tough, soft = self.battle(big, small)
                 r = a * self.rng.uniform(.8, 1.25) / (b * self.rng.uniform(.8, 1.25))
                 win, lose = (big, small) if r > 1 else (small, big)
                 r = max(r, 1 / r)
-                win["men"] -= int(win["men"] * .35 / r)
+                win["men"] -= int(win["men"] * .35 / r * (1 - (tough if win is big else soft)))
                 win["food"] += lose["food"]
                 win["wood"] += lose["wood"]
                 win["carts"] = min(win["men"], win["carts"] + lose["carts"])
                 for k in ("horses", "wagons", "feed"):
                     win[k] += lose[k]
-                win["arms"] = min(win["men"], win["arms"] + lose["arms"] // 2)
+                for k in ("arms", *R.KIT):
+                    win[k] += lose[k] if k == "metal" else lose[k] // 2
                 self.pool(win["gear"], lose["gear"])
                 self.mix(win["stores"], lose["stores"])
                 if lose["goods"]:
                     self.unload(win, lose["goods"])
                 self.unhitch(win)
-                self.lighten(win)
-                win["food"] = min(win["food"], self.capacity(win))
                 if win["owner"]:
                     foe = self.warlord(lose["owner"])["name"] if lose["owner"] else "raiders"
                     self.tell(win, f"Day {self.day}. We met {number(lose['men'], 'men')} of {foe} near "
@@ -677,13 +731,36 @@ class World:
         return False
 
     @staticmethod
-    def power(men, arms, gunners=0):
+    def force(p, men, gunners, foe, walls=False, sheltered=False):
+        """What a side is worth in a fight. foe: (his men, his gunners, is he mounted).
+        Returns (strength, the share of blows its armour stops)."""
         rest = max(0, men - gunners)
-        return max(.1, gunners * R.GUN_POWER + rest * (.5 + .8 * min(1, arms / max(1, rest))))
+        bows = min(p["bows"], rest)
+        spears = min(p["arms"], rest - bows)
+        mounted = foe[2] and not walls
+        s = gunners * R.GUN_POWER + bows * (R.BOW_WALL if sheltered else R.BOW_POWER) + \
+            spears * (R.SPEAR_POWER + (R.SPEAR_HORSE if mounted else 0)) + (rest - bows - spears) * R.BARE_POWER
+        if p.get("mounted") and not walls:
+            s *= R.HORSE_POWER
+        stops, left = 0, max(1, men)
+        for k in ("heavy", "medium", "shields"):
+            n = min(p[k], left)
+            stops += n * R.ARMOUR[k] / max(1, men)
+            left -= n
+        stops = min(.95, stops * (1 - R.ARMOUR_GUNS * min(1, foe[1] / max(1, foe[0]))))
+        return max(.1, s * (1 + stops)), stops
 
-    def strength(self, p):
-        """A band's weight in a fight. It costs cartridges."""
-        return self.power(p["men"], p["arms"], self.gunners(p["gear"], p["men"], fire=True))
+    def battle(self, a, b, militia=None):
+        """Two bands in the open, or a band and a town (militia: who will stand
+        on its walls). Both sides burn cartridges. Returns their strengths, and
+        the share of blows each one's armour stops."""
+        town = militia is not None
+        men = b["men"] if not town else militia + b["guard"] * .5
+        ga = self.gunners(a["gear"], a["men"], fire=True)
+        gb = self.gunners(b["gear"], militia if town else men, fire=True)
+        sa, ta = self.force(a, a["men"], ga, (men, gb, bool(b.get("mounted"))), town)
+        sb, tb = self.force(b, men, gb, (a["men"], ga, a["mounted"]), town, town and b["walls"] > 0)
+        return sa, sb * (1 + .2 * b["walls"] if town else 1), ta, tb
 
     # -- arrivals ----------------------------------------------------------
     def arrive(self, p):
@@ -764,7 +841,7 @@ class World:
         verb = p["plan"][p["pc"]][0]
         t, m = self.survey(p["cell"], p["owner"])
         if verb == R.DIG:
-            t = f"We dug for {self.day - p['leg_from']} days and have {self.list_all(p) or 'nothing'}."
+            t = f"We dug for {self.day - p['leg_from']} days and have {self.haul(p)}."
         elif verb == R.CUT:
             t = f"We cut for {self.day - p['leg_from']} days and have {int(p['wood'])} wood."
         elif verb == R.HOLD:
@@ -850,8 +927,9 @@ class World:
         now = self.place(pl["id"])
         gear, stores = self.pool(now["gear"], p["gear"]), self.mix(now["stores"], p["stores"])
         self.x(f"UPDATE place SET {'guard=guard' if guard else 'pop=pop'}+%s, arms=arms+%s, food=food+%s, wood=wood+%s, carts=carts+%s, "
+               "bows=bows+%s, shields=shields+%s, medium=medium+%s, heavy=heavy+%s, metal=metal+%s, "
                "horses=horses+%s, wagons=wagons+%s, feed=feed+%s, gear=%s, stores=%s WHERE id=%s", p["men"], p["arms"], p["food"],
-               p["wood"], p["carts"], p["horses"], p["wagons"], p["feed"], json.dumps(gear), json.dumps(stores), pl["id"])
+               p["wood"], p["carts"], *(p[k] for k in R.KIT), p["horses"], p["wagons"], p["feed"], json.dumps(gear), json.dumps(stores), pl["id"])
 
     def take_seat(self, wid, cell):
         """The warlord is under this roof from today. Only this roof knows it."""
@@ -931,7 +1009,7 @@ class World:
                  for p in ps if p["id"] == cell or p["owner"] != wid]
         ruin = self.one("SELECT name FROM ruin WHERE cell=%s", cell)
         if ruin:
-            bits.append(f"This was {ruin['name']}. It is glass now, and it hums. Some go in for the guns.")
+            bits.append(f"This was {ruin['name']}. It is glass now, and it hums. Some go in for the guns, and the metal.")
         elif not ps or ps[0]["id"] != cell:
             bits.append(f"We stand in {R.TERRAIN[t][0].lower()}. Nobody lives here.")
         for p in ps:
@@ -1066,21 +1144,25 @@ class World:
         """Storm a place. Returns True if the attackers carry it. Both sides burn
         cartridges, and the dead leave their guns where they fell: in the town."""
         militia = int(pl["pop"] * .2) + pl["guard"]
-        shooters = self.gunners(pl["gear"], militia, fire=True)
-        d = self.power(militia + pl["guard"] * .5, pl["arms"], shooters) * (1 + .2 * pl["walls"])
-        r = self.strength(p) * self.rng.uniform(.8, 1.25) / (d * self.rng.uniform(.8, 1.25))
+        a, d, tough, soft = self.battle(p, pl, militia)
+        r = a * self.rng.uniform(.8, 1.25) / (d * self.rng.uniform(.8, 1.25))
         won = r > 1
-        dead = int(p["men"] * min(.8, .4 / r if won else .3 / r))
+        dead = int(p["men"] * min(.8, .4 / r if won else .3 / r) * (1 - tough))
         fallen = {k: [v[0] * dead // max(1, p["men"]), v[1] * dead // max(1, p["men"])] for k, v in p["gear"].items()}
         for k, v in fallen.items():
             p["gear"][k] = [p["gear"][k][0] - v[0], p["gear"][k][1] - v[1]]
         self.pool(pl["gear"], fallen)
+        kept = .5 if won else .9
+        for k in ("arms", *R.KIT[:-1]):                 # and the rest of what they had on them
+            left = p[k] * dead // max(1, p["men"])
+            p[k] -= left
+            self.x(f"UPDATE place SET {k}={k}*%s+%s WHERE id=%s", kept, left, pl["id"])
         p["men"] -= dead
-        p["arms"] = min(p["arms"], p["men"])
         p["carts"] = min(p["carts"], p["men"])
-        self.x("UPDATE place SET pop=pop*%s, guard=%s, arms=arms*%s, gear=%s WHERE id=%s",
-               .88 if won else 1 - .08 * min(1, r), 0 if won else int(pl["guard"] * (1 - .5 * min(1, r))),
-               .5 if won else .9, json.dumps(self.pool(pl["gear"], {})), pl["id"])
+        self.trim(p)
+        self.x("UPDATE place SET pop=pop*%s, guard=%s, gear=%s WHERE id=%s",
+               1 - (.12 if won else .08 * min(1, r)) * (1 - soft), 0 if won else int(pl["guard"] * (1 - .5 * min(1, r) * (1 - soft))),
+               json.dumps(self.pool(pl["gear"], {})), pl["id"])
         return won
 
     def do_storm(self, p, n):
@@ -1147,19 +1229,22 @@ class World:
             p["horses"] += stolen
             loot = max(0, min(pl["food"] * .6, self.capacity(p) - p["food"]))
             p["food"] += loot
-            sc = min(pl["wood"] * .5, self.wood_room(p))
+            sc = min(pl["wood"] * .5, self.haul_room(p, "wood"))
             p["wood"] += sc
+            for k in ("arms", *R.KIT):                          # each man takes the best he finds
+                was = p[k]
+                p[k] += min(pl[k] * .5, self.haul_room(p, k)) if k == "metal" else int(pl[k] // 2)
+                self.trim(p)
+                self.x(f"UPDATE place SET {k}=greatest(0, {k}-%s) WHERE id=%s", max(0, p[k] - was), pl["id"])
             left = self.place(pl["id"])["gear"]                 # half the guns they can find
             took = {k: [v[0] // 2, v[1] // 2] for k, v in left.items()}
             self.pool(p["gear"], took)
             bags = pl["stores"]                                 # and half of anything else worth having
-            room = p["men"] * R.BACK_LOAD + self.hold(p)
             for k in sorted(bags):
-                n = int(min(bags[k] // 2, max(0, room - self.load(p)) / R.EXTRAS[int(k)]["weight"]))
+                n = int(min(bags[k] // 2, self.store_room(p, k)))
                 self.mix(p["stores"], {k: n}), self.mix(bags, {k: n}, -1)
             self.x("UPDATE place SET stores=%s WHERE id=%s", json.dumps(bags), pl["id"])
-            self.lighten(p)
-            p["food"] = min(p["food"], self.capacity(p))
+            self.trim(p)
             self.x("UPDATE place SET food=food-%s, wood=wood-%s, carts=carts-%s, horses=horses-%s, gear=%s WHERE id=%s", loot, sc, carts, stolen,
                    json.dumps(self.pool(left, {k: [-v[0], -v[1]] for k, v in took.items()})), pl["id"])
         if pl["owner"]:
@@ -1208,15 +1293,24 @@ class World:
         self.tell(p, f"Day {self.day}. We have the {free[0]['name']}.")
 
     def do_arm(self, p, n):
-        """Hand every gun, cartridge and simple store to a town of yours."""
+        """Hand over everything a town of yours can use, but what they eat, wear and hold."""
         pl = self.place(p["cell"])
         if not pl or pl["owner"] != p["owner"]:
             return self.tell(p, f"Day {self.day}. This is no place to leave guns. We kept them.")
-        what = ", ".join(t for t in (self.list_all(p), f"{int(p['wood'])} wood" if p["wood"] >= 1 else "") if t) or "nothing"
-        self.x("UPDATE place SET gear=%s, stores=%s, wood=wood+%s WHERE id=%s", json.dumps(self.pool(pl["gear"], p["gear"])),
-               json.dumps(self.mix(pl["stores"], p["stores"])), p["wood"], pl["id"])
-        p["gear"], p["stores"], p["wood"] = {}, {}, 0.0
+        what = self.haul(p)
+        self.x("UPDATE place SET gear=%s, stores=%s, wood=wood+%s, metal=metal+%s WHERE id=%s", json.dumps(self.pool(pl["gear"], p["gear"])),
+               json.dumps(self.mix(pl["stores"], p["stores"])), p["wood"], p["metal"], pl["id"])
+        p["gear"], p["stores"], p["wood"], p["metal"] = {}, {}, 0.0, 0.0
+        for k, n in self.spares(p).items():
+            self.x(f"UPDATE place SET {k}={k}+%s WHERE id=%s", n, pl["id"])
+            p[k] -= n
         self.tell(p, f"Day {self.day}. We left {what} at {pl['name']}.")
+
+    def haul(self, p):
+        """What they carry, but do not wear or eat."""
+        spare = {k: int(n) for k, n in self.spares(p).items()}
+        return ", ".join(t for t in (self.list_guns(p["gear"]), *(f"{spare[k]} {m}" for k, m in zip(R.MAKING, R.MADE) if spare[k]), *(f"{int(p[k])} {k}" for k in ("wood", "metal") if p[k] >= 1),
+                                     self.list_stores(p["stores"])) if t) or "nothing"
 
     def scavenging(self, p):
         ruin = self.one("SELECT * FROM ruin WHERE cell=%s", p["cell"])
@@ -1226,17 +1320,18 @@ class World:
             self.pool(p["gear"], {str(ruin["make"]): [n, n * self.rng.randint(10, 80)]})
             for i, e in enumerate(R.EXTRAS):
                 n = p["men"] * e.get("dig", 0)
-                n = min(int(n) + (self.rng.random() < n % 1), max(0, int((p["men"] * 5 + p["carts"] * 40 - self.load(p)) / e["weight"])))
-                self.mix(p["stores"], {str(i): n})
-            self.lighten(p)
+                self.mix(p["stores"], {str(i): min(int(n) + (self.rng.random() < n % 1), int(self.store_room(p, str(i))))})
+            self.trim(p)
+            p["metal"] += min(self.haul_room(p, "metal"), p["men"] * R.METAL_FIND * self.rng.uniform(.5, 1.5))
 
-    def wood_room(self, p):
-        """Carts take wood when the food and the iron are aboard, and backs take a little."""
-        carts = max(0, self.hold(p) - self.load(p) - max(0, p["food"] - p["men"] * R.BACK_LOAD))
-        return max(0, carts + p["men"] * 3 - p["wood"])
+    def store_room(self, p, i):
+        """Room for more of one of the simple resources."""
+        free, left = self.stow(p, self.aboard(p))
+        w = [(left[f"store {k}"], R.EXTRAS[int(k)]["weight"]) for k in p["stores"]]
+        return self.room(free, R.EXTRAS[int(i)]["name"]) + max(0, p["men"] * 3 - sum(n * m for n, m in w)) / R.EXTRAS[int(i)]["weight"]
 
     def cutting(self, p):
-        p["wood"] += min(self.wood_room(p), p["men"] * timber(self.terrain, p["cell"]))
+        p["wood"] += min(self.haul_room(p, "wood"), p["men"] * timber(self.terrain, p["cell"]))
 
     def do_settle(self, p, n):
         wid = p["owner"]
@@ -1245,11 +1340,11 @@ class World:
                                 f"It takes {R.SETTLE_MIN} people and empty ground.")
         name = "".join(ch for ch in (p["letter"] or "").upper() if ch.isalnum() or ch in " -")[:14].strip()
         name = name or f"CAMP {p['num']}"
-        self.x("INSERT INTO place (id,name,kind,owner,pop,food,wood,arms,horses,last_word,belief,gear,stores,carts,timber,pasture,wagons,feed) "
-               "VALUES (%s,%s,'camp',%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)", p["cell"], name, wid, p["men"], p["food"],
+        self.x("INSERT INTO place (id,name,kind,owner,pop,food,wood,arms,horses,last_word,belief,gear,stores,carts,timber,pasture,wagons,feed,bows,shields,medium,heavy,metal) "
+               "VALUES (%s,%s,'camp',%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)", p["cell"], name, wid, p["men"], p["food"],
                p["wood"], p["arms"], p["horses"], self.day, p["belief"],
                json.dumps(p["gear"]), json.dumps(p["stores"]), p["carts"], timber(self.terrain, p["cell"]),
-               pasture(self.terrain, p["cell"]), p["wagons"], p["feed"])
+               pasture(self.terrain, p["cell"]), p["wagons"], p["feed"], *(p[k] for k in R.KIT))
         pl = self.place(p["cell"])
         if not pl["timber"]:
             self.x("UPDATE place SET work_farm=8, work_wood=0 WHERE id=%s", pl["id"])
@@ -1382,10 +1477,12 @@ class World:
         n = min(r["give_n"], self.stock(pl, r["give"], r["give_make"]))
         h = self.one("SELECT h FROM known WHERE warlord=%s AND cell=%s", r["a"], r["b_town"])
         path = self.paths.find(pl["id"], r["b_town"], 0) or self.paths.find(pl["id"], r["b_town"], 1)
-        heavy = max(n * R.goods_weight(r["give"]), r["want_n"] * R.goods_weight(r["want"]) * n / r["give_n"])
+        fills = lambda kind, n: 0 if kind == R.HERD else n / R.holds("carts", R.resource(kind)) if R.holds("carts", R.resource(kind)) else 1e9
+        full = max(fills(r["give"], n), fills(r["want"], r["want_n"] * n / r["give_n"]))         # carts, there or back
+        bread = max(1, R.holds("carts", "food"))
         days = self.paths.cost(path, 1) / R.SPEED_CART if path else 0
         # each cart needs a man, and the men must eat out and back
-        carts = max(1, math.ceil((heavy + 4 * days) / max(5, R.CART_LOAD - 2 * days)))
+        carts = max(1, math.ceil(min(1e6, (full + 4 * days / bread) / max(.125, 1 - 2 * days / bread))))
         men = carts + 2
         why = "there is no road" if not path or not h else \
             "we have too little to send" if n * 2 < r["give_n"] else \
@@ -1399,7 +1496,7 @@ class World:
         goods = dict(kind=r["give"], make=r["give_make"], n=n)
         self.stock_add(pl["id"], goods, -1)
         pl = self.place(pl["id"])
-        food = min(pl["food"], men * min(2 * days + 2, R.BACK_LOAD + carts * R.CART_LOAD / men))
+        food = min(pl["food"], men * min(2 * days + 2, R.BACK_LOAD + carts * bread / men))
         p = self.launch(r["a"], "band", pl["id"], r["b_town"], path=path, boat=1, men=men, carts=carts, food=food, route=r["id"],
                         goods=goods, plan=[[R.GO, h["h"], 0], [R.TRADE, 0, 0], [R.RETURN, 0, 0]], belief=pl["belief"] or pl["id"],
                         due=self.day + math.ceil(2.6 * days) + 3)
@@ -1472,6 +1569,12 @@ class World:
             return f"{pl['name']} now sets {f} in ten to the fields, {h} to feed, {s} to wood, {c} to arms, {b} to walls." + (
                 f" There are more hands than the farms can use: {idle} stand idle." if idle > 0 else "") + (
                 " But there is no forest within a march of us. They will cut nothing." if s and not pl["timber"] else "")
+        if o["op"] == W.MAKE:
+            what = R.MAKING[o["what"]]
+            self.x("UPDATE place SET making=%s WHERE id=%s", o["what"], pl["id"])
+            want = "wood" if R.WOOD_IN.get(what, 0) > pl["wood"] else "metal" if R.METAL_IN.get(what, 0) > pl["metal"] else ""
+            return f"{pl['name']} will make {R.MADE[o['what']]}." + (f" But we have no {want} for it." if want else "") + (
+                "" if pl["work_craft"] else " But nobody is set to work at arms.")
         if o["op"] == W.DEAL:
             r = self.one("SELECT * FROM route WHERE id=%s", o["id"])
             side = "open" if r["a"] == wid and pl["id"] == r["a_town"] else "willing"
@@ -1510,36 +1613,44 @@ class World:
         spent = rafts + max(0, wagons - pl["wagons"]) * R.WAGON_WOOD
         carts = min(o["carts"], men - wagons, pl["carts"] + int((pl["wood"] - spent) // R.CART_WOOD))
         spent += self.cart_wood(pl, carts)
-        arms = min(o["arms"], men, int(pl["arms"]))
+        kit = dict(men=men, **{k: min(o[k], int(pl[k])) for k in ("arms", *R.KIT[:-1])})
+        kit.pop("men")
         mounted = bool(o["flags"] & W.F_HORSE and pl["horses"] >= self.to_ride(men, wagons) and not carts)
         horses = self.to_ride(men, wagons) if mounted else wagons * R.WAGON_TEAM
         fed = min(horses * R.HORSE_EATS * R.HORSE_BAG, pl["feed"])
-        hold = carts * R.CART_LOAD + wagons * R.WAGON_LOAD
         gear, note = self.issue(pl, o, men, carts, wagons)
+        q = dict(kit, men=men, carts=carts, wagons=wagons, horses=horses, gear=gear, stores={}, feed=fed, food=0, wood=0, metal=0, cell=pl["id"])
+        self.trim(q)                                    # q: the party as it is loaded, in the yard
+        kit = {k: q[k] for k in kit}
+        for k, name in zip(R.MAKING, R.MADE):
+            if kit[k] < o[k]:
+                note += f" Only {kit[k]} {name}: " + ("there are no more." if kit[k] == int(pl[k]) else
+                                                      "a man holds one weapon and wears one suit of armour, and there is no room for the rest.")
         if wagons < o["wagons"]:
             note += f" Only {wagons} wagons: " + (
                 "each needs somebody to drive it." if wagons == men else f"each needs {R.WAGON_TEAM} horses." if wagons == int(pl["horses"]) // R.WAGON_TEAM
                 else "we have not the wood to build more.")
         if carts < o["carts"]:
             note += f" Only {carts} carts: " + ("a cart needs somebody to push it." if carts == men - wagons else "we have not the wood to build more.")
-        bags, spare = {}, max(0, hold + men * (R.BACK_MAX - R.BACK_LOAD) - self.weight(gear, men))
+        bags = q["stores"]
         for i, n in sorted(o["stores"].items()):
             e, have = R.EXTRAS[int(i)], pl["stores"].get(i, 0)
-            got = int(min(n, have, spare / e["weight"]))
-            spare -= got * e["weight"]
+            got = int(min(n, have, self.store_room(q, i)))
             self.mix(bags, {i: got})
             if got < n:
                 note += f" They took only {got} {e['name']}: " + ("it is all there was." if got == have else "it is all they could carry.")
-        iron = self.load(dict(gear=gear, men=men, stores=bags))
-        room = max(0, hold - iron)
-        extra = min(o["cargo"], room + men * (R.BACK_MAX - R.BACK_LOAD))        # carts first, then backs
-        food = min(pl["food"], men * R.BACK_LOAD + extra)
-        pack = R.BACK_LOAD + math.ceil(max(0, extra - room) / men)
-        left = max(0, room - max(0, food - men * R.BACK_LOAD))
-        feed = min(o["feed"], pl["feed"] - fed, left)
+        wheels = self.room(self.stow(q)[0], "food")
+        extra = min(o["cargo"], wheels + men * (R.BACK_MAX - R.BACK_LOAD))      # wheels first, then backs
+        food = q["food"] = min(pl["food"], men * R.BACK_LOAD + extra)
+        pack = R.BACK_LOAD + math.ceil(max(0, extra - wheels) / men)
+        feed = min(o["feed"], pl["feed"] - fed, self.room(self.stow(q, self.aboard(q))[0], "feed"))
+        q["feed"] += feed
         if feed < o["feed"]:
             note += f" They took only {int(feed)} spare feed: " + ("it is all there was." if feed == pl["feed"] - fed else "it is all the wheels would hold.")
-        wood = min(o["wood"], pl["wood"] - spent, left - feed + men * 3)
+        metal = q["metal"] = min(o["metal"], pl["metal"], self.haul_room(q, "metal"))
+        if metal < o["metal"]:
+            note += f" They took only {int(metal)} metal: " + ("it is all there was." if metal == pl["metal"] else "it is all they could carry.")
+        wood = min(o["wood"], pl["wood"] - spent, self.haul_room(q, "wood"))
         if wood < o["wood"]:
             note += f" They took only {int(wood)} wood: " + ("it is all there was." if wood == pl["wood"] - spent else "it is all they could carry.")
         belief = pl["belief"] or w["seat"]
@@ -1549,13 +1660,15 @@ class World:
             if goes and plan[-1][0] != R.RETURN:
                 own = self.one("SELECT 1 FROM known WHERE warlord=%s AND cell=%s AND ours", wid, goes[-1])
                 belief = goes[-1] if own else belief
-        due = self.guess(wid, pl["id"], plan, dict(men=men, carts=carts, mounted=mounted, food=food, ship=ship, gear=gear, stores=bags, wood=wood, horses=horses, wagons=wagons, feed=fed + feed))
-        p = self.launch(wid, "band", pl["id"], path[-1], path=path, halted=halted, boat=boat, plan=plan, men=men, arms=arms,
-                        carts=carts, food=food, wood=wood, mounted=mounted, horses=horses, wagons=wagons, feed=fed + feed, letter=o["text"] or None, due=due,
+        due = self.guess(wid, pl["id"], plan, dict(men=men, carts=carts, mounted=mounted, food=food, ship=ship, gear=gear, stores=bags, wood=wood, horses=horses, wagons=wagons, feed=fed + feed, metal=metal, **kit))
+        p = self.launch(wid, "band", pl["id"], path[-1], path=path, halted=halted, boat=boat, plan=plan, men=men,
+                        carts=carts, food=food, wood=wood, mounted=mounted, horses=horses, wagons=wagons, feed=fed + feed, metal=metal, **kit, letter=o["text"] or None, due=due,
                         gear=gear, stores=bags, ship=ship, belief=belief, pack=pack)
         self.x("UPDATE place SET pop=pop-%s, guard=guard-%s, arms=arms-%s, food=food-%s, wood=wood-%s, carts=carts-%s, wagons=wagons-%s, feed=feed-%s, horses=horses-%s "
-               "WHERE id=%s", men - from_guard, from_guard, arms, food, spent + wood, min(carts, pl["carts"]),
+               "WHERE id=%s", men - from_guard, from_guard, kit["arms"], food, spent + wood, min(carts, pl["carts"]),
                min(wagons, pl["wagons"]), fed + feed, horses, pl["id"])
+        self.x("UPDATE place SET bows=bows-%s, shields=shields-%s, medium=medium-%s, heavy=heavy-%s, metal=metal-%s WHERE id=%s",
+               *(kit[k] for k in R.KIT[:-1]), metal, pl["id"])
         self.x("UPDATE place SET gear=%s, stores=%s WHERE id=%s",
                json.dumps(self.pool(pl["gear"], {k: [-v[0], -v[1]] for k, v in gear.items()})), json.dumps(self.mix(pl["stores"], bags, -1)), pl["id"])
         if ship:
@@ -1563,6 +1676,10 @@ class World:
             note += f" They have the {free[0]['name']}."
         if gear or bags:
             note += f" They carry {self.list_all(dict(gear=gear, stores=bags))}."
+        if any(kit.values()):
+            note += " They have " + ", ".join(f"{kit[k]} {m}" for k, m in zip(R.MAKING, R.MADE) if kit[k]) + "."
+        if metal >= 1:
+            note += f" They carry {int(metal)} metal."
         if wood >= 1:
             note += f" They carry {int(wood)} wood."
         if lead:
@@ -1602,7 +1719,7 @@ class World:
             v = want.setdefault(k, [0, 0])
             want[k] = [v[0] + g_, v[1] + r]
         could = {k: [min(n, m) for n, m in zip(v, have.get(k, [0, 0]))] for k, v in want.items()}
-        self.lighten(crew := dict(men=men, carts=carts, wagons=wagons, gear={k: list(v) for k, v in could.items()}, cell=pl["id"]))
+        self.trim(crew := dict(men=men, carts=carts, wagons=wagons, gear={k: list(v) for k, v in could.items()}, cell=pl["id"]))
         got, note = crew["gear"], ""
         if any(got.get(k, [0, 0]) != v for k, v in want.items()):
             note = " That is fewer guns or rounds than you asked for: " + (
@@ -1937,8 +2054,8 @@ class World:
         self.x("UPDATE warlord SET key=%s WHERE id=%s", key, wid)
         old = self.place(pick)
         gear = self.pool(seed_guns(rng, max(0, s["pop"] - old["pop"]), old["per100"], old["make"]), old["gear"])
-        self.x("UPDATE place SET belief=id, gear=%s, owner=%s, pop=%s, food=%s, wood=greatest(wood,%s), carts=greatest(carts,%s), arms=%s, horses=%s, feed=%s, walls=greatest(walls,%s), "
-               "last_word=%s WHERE id=%s", json.dumps(gear), wid, s["pop"], s["food"], s["wood"], s["carts"], s["arms"], s["horses"], s["feed"], s["walls"], self.day, pick)
+        self.x("UPDATE place SET belief=id, gear=%s, owner=%s, pop=%s, food=%s, wood=greatest(wood,%s), carts=greatest(carts,%s), arms=%s, bows=greatest(bows,%s), shields=greatest(shields,%s), horses=%s, feed=%s, walls=greatest(walls,%s), "
+               "last_word=%s WHERE id=%s", json.dumps(gear), wid, s["pop"], s["food"], s["wood"], s["carts"], s["arms"], s["bows"], s["shields"], s["horses"], s["feed"], s["walls"], self.day, pick)
         pl = self.place(pick)
         ring = {pick}
         for _ in range(4):
@@ -1968,12 +2085,13 @@ class World:
         out += [("guards", seat["guard"], 0)] if home else []
         out += [("rations", seat["food"], 0), ("days", days, int(days < (20 if home else 3))), ("wood", seat["wood"], 0),
                 ("feed", seat["feed"], 0), ("horses", seat["horses"], 0), ("carts", seat["carts"], 0), ("wagons", seat["wagons"], 0),
-                ("arms", seat["arms"], 0)]
+                ("spears", seat["arms"], 0)] + [(k, seat[k], 0) for k in R.KIT if seat[k] >= 1]
         out += [("walls", seat["walls"], 0)] if home else []
         out += [(R.EXTRAS[int(i)]["name"], n, 0) for i, n in sorted(seat["stores"].items())]
         dim, hot, cyan = 11, 7, 3
         if home:
-            out.append((f"fields {seat['work_farm']} feed {seat['work_feed']} wood {seat['work_wood']} arms {seat['work_craft']} walls {seat['work_build']}", dim))
+            out.append((f"fields {seat['work_farm']} feed {seat['work_feed']} wood {seat['work_wood']} arms {seat['work_craft']} walls {seat['work_build']}" + (
+                f". Making {R.MADE[seat['making']]}." if seat["work_craft"] else ""), dim))
         iron = [f"{n} {R.MAKES[int(k)].capitalize()} guns, {m} rounds." for k, (n, m) in sorted(seat["gear"].items())]
         if seat["ships"]:
             iron.append("A ship in harbour." if home else "Your ship.")
@@ -1991,7 +2109,7 @@ class World:
         rows = self.q("SELECT * FROM report WHERE warlord=%s AND delivered IS NOT NULL AND NOT mailed ORDER BY seen, id", w["id"])
         lead = self.party(w["party"]) if w["party"] else None
         if lead:                                        # on the road the books are what is around the fire
-            seat = dict(id=None, pop=lead["men"], food=lead["food"], wood=lead["wood"], carts=lead["carts"], arms=lead["arms"], gear=lead["gear"], stores=lead["stores"],
+            seat = dict(id=None, pop=lead["men"], food=lead["food"], wood=lead["wood"], carts=lead["carts"], arms=lead["arms"], **{k: lead[k] for k in R.KIT}, gear=lead["gear"], stores=lead["stores"],
                         horses=lead["horses"], wagons=lead["wagons"], feed=lead["feed"], guard=0, walls=0, work_farm=0, work_feed=0, work_wood=0,
                         work_craft=0, work_build=0, ships=int(bool(lead["ship"])))
         else:

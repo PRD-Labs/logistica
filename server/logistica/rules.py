@@ -37,10 +37,14 @@ BACK_LOAD = 2                   # THE rule: a march is a day's walk with two day
 BACK_MAX = 10                   # you can carry more, but
 BACK_DRAG = .05                 # each day's food past two costs this much of your pace, until it is eaten
 HORSE_FREE = 6                  # a rider's horse takes this many before it slows
-CART_LOAD = 40                  # rations on a handcart
+
+# What fills one cart, or one wagon, if there is nothing else on it. Mixed
+# loads share the room. 0: it cannot go on one at all.
+CART_HOLDS = dict(food=40, feed=40, wood=40, metal=40, guns=10, rounds=2000, arms=40, bows=40, shields=20, medium=8, heavy=5)
+WAGON_HOLDS = {k: 6 * n for k, n in CART_HOLDS.items()}
 
 # Horses. A wagon goes at a walk however much is on it.
-WAGON_LOAD, WAGON_WOOD, WAGON_TEAM = 240, 60, 2     # holds; takes to build; horses to pull it
+WAGON_WOOD, WAGON_TEAM = 60, 2  # to build it; horses to pull it
 SPEED_WAGON = 10                # with somebody on foot beside them
 SPEED_CONVOY = 15               # with everybody driving or riding
 HORSE_EATS = 5                  # animal feed a day, where there is no grass
@@ -67,7 +71,23 @@ WOODED = (FOREST, JUNGLE)
 CUT_IN, CUT_BY = 2, 1           # wood a man cuts in a day: with the trees at his door, or a march away
 WOOD_KEPT = 5                   # a town stops cutting when it has this much a head
 WALL_WOOD = 300                 # for the first level; twice that for the second, and so on
-ARMS_WOOD = 1
+
+# Arms. `arms` in the database are spears: the first thing anybody ever made.
+# A town makes one kind at a time. Metal comes from the glass and nowhere else.
+MAKING = ("arms", "bows", "shields", "medium", "heavy")
+MADE = ("spears", "bows", "shields", "medium armour", "heavy armour")
+KIT = ("bows", "shields", "medium", "heavy", "metal")
+LABOUR = dict(arms=50, bows=80, shields=60, medium=200, heavy=400)      # days of one man's work
+WOOD_IN = dict(arms=1, bows=2, shields=3, medium=0, heavy=0)
+METAL_IN = dict(arms=0, bows=0, shields=0, medium=10, heavy=25)
+METAL_FIND = 2                  # a digger turns up in a day
+BARE_POWER, SPEAR_POWER, BOW_POWER = .5, 1.3, 1.5       # one man in a fight, against GUN_POWER
+BOW_WALL = 2.5                  # an archer defending walls
+SPEAR_HORSE = .5                # what a spear adds against riders
+HORSE_POWER = 1.3               # riders in the open count for this much more. At a wall they are only men
+ARMOUR = dict(shields=.2, medium=.35, heavy=.5)         # the share of blows it stops
+ARMOUR_GUNS = .7                # the share of that which is no good against guns
+ARMOUR_WEIGHT = dict(shields=2, medium=5, heavy=8)      # in rations. It rides on wheels if there is room
 
 # What the old world left. Guns per head are the real figures for each country
 # (data/guns.csv) times this. Nobody can make another.
@@ -105,11 +125,11 @@ MAX_STEPS = 12
 SETTLE_MIN = 40
 LETTER = 160                    # letters are short: paper is Old World too
 
-FOOD, WOOD, ARMS, GUNS, ROUNDS, FEED, HERD = range(1, 8)
-FIRST_EXTRA = 8
-COLUMN = {FOOD: "food", WOOD: "wood", ARMS: "arms", FEED: "feed", HERD: "horses"}
-GOODS = ["", "rations", "wood", "arms", "guns", "rounds", "animal feed", "horses"]
-GOODS_WEIGHT = [0, 1, 1, 1, 4, 1 / 50, 1, 0]     # in rations; guns and rounds match GUN_WEIGHT and ROUNDS_PER_RATION. Horses walk
+FOOD, WOOD, ARMS, GUNS, ROUNDS, FEED, HERD, BOWS, SHIELDS, MEDIUM, HEAVY, METAL = range(1, 13)
+FIRST_EXTRA = 13
+COLUMN = {FOOD: "food", WOOD: "wood", ARMS: "arms", FEED: "feed", HERD: "horses", BOWS: "bows", SHIELDS: "shields", MEDIUM: "medium", HEAVY: "heavy", METAL: "metal"}
+GOODS = ["", "rations", "wood", "spears", "guns", "rounds", "animal feed", "horses", "bows", "shields", "medium armour", "heavy armour", "metal"]
+GOODS_WEIGHT = [0, 1, 1, 1, 4, 1 / 50, 1, 0, 1, 2, 5, 8, 1]     # in rations; guns and rounds match GUN_WEIGHT and ROUNDS_PER_RATION. Horses walk
 
 # Resources that need no rules of their own: they lie in towns, are carried,
 # dug up, looted, delivered and traded. Add one here and nothing else changes:
@@ -120,7 +140,7 @@ GOODS_WEIGHT = [0, 1, 1, 1, 4, 1 / 50, 1, 0]     # in rations; guns and rounds m
 #   dig     how many a digger turns up in a day on glass
 # e.g. dict(name="medicine", weight=.2, start=5, dig=.05)
 EXTRAS = []
-BOOK_ROOM = 2900                # bytes a C64 keeps for the rulebook
+BOOK_ROOM = 3000                # bytes a C64 keeps for the rulebook
 UPDATE_ROOM = 16400             # one part of a game update. Never raise it: old games have no more room
 SEAT_ROOM = 500                 # and for the books of the seat
 
@@ -132,7 +152,7 @@ AMBITIONS = {BREAD: "BREAD", CROWN: "CROWN", ROAD: "THE LONG ROAD", THRONE: "THR
 
 PLAYTEST_APART = (3, 6)          # marches between neighbouring warlords while the playtest setting is on
 
-START = dict(pop=420, food=9000, wood=300, carts=5, arms=60, horses=8, feed=600, walls=1)
+START = dict(pop=420, food=9000, wood=300, carts=5, arms=60, bows=20, shields=20, horses=8, feed=600, walls=1)
 
 
 def goods_name(kind):
@@ -141,3 +161,21 @@ def goods_name(kind):
 
 def goods_weight(kind):
     return GOODS_WEIGHT[kind] if kind < FIRST_EXTRA else EXTRAS[kind - FIRST_EXTRA]["weight"]
+
+
+def resource(kind):
+    """A trade good by the name it has in CART_HOLDS."""
+    return COLUMN.get(kind) or {GUNS: "guns", ROUNDS: "rounds"}.get(kind) or EXTRAS[kind - FIRST_EXTRA]["name"]
+
+
+def holds(container, what):
+    """How much of something fills one of "carts" or "wagons"."""
+    table = WAGON_HOLDS if container == "wagons" else CART_HOLDS
+    if what not in table:                       # one of EXTRAS: by weight, unless somebody has said
+        return table["food"] / next(e["weight"] for e in EXTRAS if e["name"] == what)
+    return table[what]
+
+
+for _e in EXTRAS:
+    CART_HOLDS.setdefault(_e["name"], CART_HOLDS["food"] / _e["weight"])
+    WAGON_HOLDS.setdefault(_e["name"], WAGON_HOLDS["food"] / _e["weight"])

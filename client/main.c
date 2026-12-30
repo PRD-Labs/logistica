@@ -60,7 +60,7 @@ enum { M_GONE, M_OWN, M_FREE, M_RIVAL, M_DEPOT, M_BAND, M_COURIER, M_RUIN };
 /* ---- what is saved to disk: file CAMPAIGN ---------------------------- */
 typedef struct { u8 kind, num; u16 h, day, a, b; char name[15]; } Mark;
 #define MAXMARK 150
-#define JSIZE 5400
+#define JSIZE 5200
 #define QSIZE 900
 struct Campaign {
     char magic[4];
@@ -767,8 +767,8 @@ static void showhead(void)
     static u8 i; static const Rec *r;
     if (D.shape == COMMAND) {
         if (!(r = command())) { outs("?"); return; }
-        if (r->kind == SHARES) { outs(nameof(D.origin)); outs(": "); }
-        reads(r, D.val[0], D.val[0]);
+        if (r->kind == SHARES || D.origin != C.seat) { outs(nameof(D.origin)); outs(": "); }
+        if (*SHOW(r)) reads(r, D.val[0], D.val[0]); else for (i = 0; i < r->len; ++i) out(r->word[i] == ' ' ? ' ' : r->word[i] | 0x20);
     } else if (D.shape == BAND) { outs("Band "); outn(D.num); }
     else {
         outs(nameof(D.origin)); outs(" sends ");

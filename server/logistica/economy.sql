@@ -2,7 +2,7 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 -- One day of life in every town on Earth, in one statement.
 WITH c AS (
-  SELECT p.id, p.pop, p.food, p.wood, p.guard, p.works, p.walls, p.timber, p.horses, p.feed, p.owner IS NOT NULL AS ours,
+  SELECT p.id, p.pop, p.food, p.wood, p.guard, p.works, p.walls, p.timber, p.metal, p.making, p.horses, p.feed, p.owner IS NOT NULL AS ours,
          p.pop * 0.6 AS hands, p.pop + p.guard AS need, t.farm, t.wild,
          p.work_farm / 10.0 AS wf, p.work_feed / 10.0 AS wh, p.work_wood / 10.0 AS ws, p.work_craft / 10.0 AS wc, p.work_build / 10.0 AS wb,
          (%(farms)s::int[])[c.terrain + 1] AS farms, %(crew)s::float8 AS crew, %(first)s::float8 AS first, p.pasture,
@@ -26,10 +26,12 @@ WITH c AS (
   SELECT *, grown * (1 - share) + least(pop, 160) * 0.5 * wild * greatest(0.45, season) AS made,
          feed * 0.995 + grown * share * %(feed)s AS hay,
          greatest(0, least(hands * ws * timber, pop * %(kept)s - wood)) AS cut,
-         least(hands * wc * 0.02, wood / %(arms)s) AS forged
+         least(hands * wc / (%(labour)s::float8[])[making + 1],
+               CASE WHEN (%(wood)s::float8[])[making + 1] > 0 THEN wood / (%(wood)s::float8[])[making + 1] ELSE 1e9 END,
+               CASE WHEN (%(metal)s::float8[])[making + 1] > 0 THEN metal / (%(metal)s::float8[])[making + 1] ELSE 1e9 END) AS forged
     FROM y
 ), e AS (
-  SELECT *, food + made - need AS rest, works + hands * wb AS done, wood + cut - forged * %(arms)s AS timbers FROM d
+  SELECT *, food + made - need AS rest, works + hands * wb AS done, greatest(0, wood - forged * (%(wood)s::float8[])[making + 1]) + cut AS timbers FROM d
 ), f AS (
   SELECT *, done >= 1500 * (walls + 1) AND walls < 9 AND timbers >= %(wall)s * (walls + 1) AS raised FROM e
 )
@@ -42,7 +44,12 @@ UPDATE place p SET
   horses = CASE WHEN NOT ours THEN f.horses
                 WHEN hay < fodder THEN greatest(least(f.horses, hardy), f.horses * (1 - 0.04 * (1 - hay / fodder)))
                 WHEN f.horses >= 2 THEN f.horses * (1 + %(breed)s / 360.0) ELSE f.horses END,
-  arms  = p.arms + forged,
+  arms    = p.arms    + CASE f.making WHEN 0 THEN forged ELSE 0 END,
+  bows    = p.bows    + CASE f.making WHEN 1 THEN forged ELSE 0 END,
+  shields = p.shields + CASE f.making WHEN 2 THEN forged ELSE 0 END,
+  medium  = p.medium  + CASE f.making WHEN 3 THEN forged ELSE 0 END,
+  heavy   = p.heavy   + CASE f.making WHEN 4 THEN forged ELSE 0 END,
+  metal   = greatest(0, f.metal - forged * (%(metal)s::float8[])[f.making + 1]),
   wood  = timbers - CASE WHEN raised THEN %(wall)s * (f.walls + 1) ELSE 0 END,
   walls = f.walls + CASE WHEN raised THEN 1 ELSE 0 END,
   works = CASE WHEN raised THEN 0 ELSE least(done, 1500 * (f.walls + 1)) END
