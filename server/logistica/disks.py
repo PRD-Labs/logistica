@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """What goes between the server and a player: a .d64 disk, or its files.
 
-  the first disk   the game, CODEBOOK and INBOX. LOAD"*",8 and RUN.
-  a report disk    INBOX: reports, and the rulebook if his C64 needs it.
+  the first disk   the game, WORDS, CODEBOOK and INBOX. LOAD"*",8 and RUN.
+  a report disk    INBOX: reports.
+                   NEW WORDS: the current wordlist, if his is older
                    UPDATE 1, 2...: the current game, if his is older
   an order disk    the player's own disk, with the OUTBOX his machine wrote
 
@@ -83,12 +84,11 @@ def game():
 
 
 def updates(w):
-    """The current game in parts that an old one can check and install. The
-    layout is for ever: any game, however old, must be able to read it."""
+    """The current game in parts that a C64 can check and install."""
     build, name, program = game()
     size = R.UPDATE_ROOM - 40
     parts = [program[i:i + size] for i in range(0, len(program), size)]
-    return [cipher.sign(bytes(w["key"]), cipher.UPDATE, w["id"], b"\1" + build.to_bytes(2, "little") + bytes([n, len(parts), len(name)]) +
+    return [cipher.sign(bytes(w["key"]), cipher.UPDATE, w["id"], build.to_bytes(2, "little") + bytes([n, len(parts), len(name)]) +
                         name.encode() + part) for n, part in enumerate(parts, 1)]
 
 
@@ -96,17 +96,15 @@ def files(db, w, first, last, starter=False):
     """[(name, bytes)]: what a C64 will read, holding satchels first..last."""
     rows = db.execute("SELECT * FROM payload WHERE warlord=%s AND serial BETWEEN %s AND %s ORDER BY serial", (w["id"], first, last)).fetchall()
     texts, size = [], 0
-    rules = b""
-    if starter or w["book"] != book.number():   # his C64 has not shown that it knows the current rules
-        rules = to_petscii(cipher.armour(cipher.seal(bytes(w["key"]), cipher.RULEBOOK, w["id"], book.message())))
-        size = len(rules)
     for r in reversed(rows):                    # if they will not all fit, the oldest go
         t = to_petscii(cipher.wrap(w, r["plain"]))
         size += len(t)
         if size > ROOM:
             break
         texts.insert(0, t)
-    out = [("INBOX", rules + b"".join(texts))] if texts else []
+    out = [("INBOX", b"".join(texts))] if texts else []
+    if starter or w["book"] < book.version(db):     # his C64 has not shown that it has the current one
+        out.append(("WORDS" if starter else "NEW WORDS", cipher.sign(bytes(w["key"]), cipher.WORDLIST, w["id"], book.message(db))))
     if not starter and (w["client"] or 0) < game()[0]:
         out += [(f"UPDATE {n}", part) for n, part in enumerate(updates(w), 1)]
     return out

@@ -7,8 +7,10 @@
  * Paper and a pencil are part of the game.
  *
  * It does not know the rules either. Resources, order words, jobs, ambitions,
- * kinds of place and the help pages come in the server's rulebook, on the disk
- * with the reports (server/logistica/book.py). What the seat has in store
+ * kinds of place, the help pages and the phrases that reports are written in
+ * are the wordlist (server/logistica/book.py). It is a file of its own on the
+ * player's disk, WORDS, and has its own version: the server replaces it without
+ * touching this program. While the game runs it lies under the Kernal ROM. What the seat has in store
  * arrives ready to be shown. Do not teach this program what anything means.
  */
 #include "ascii.h"
@@ -27,6 +29,12 @@ extern u8 sx[4], sy[4], gl[8];
 #pragma zpsym("sx")
 #pragma zpsym("sy")
 void font_on(void);
+u8 __fastcall__ seek(u8 tag);
+void __fastcall__ grab(u8 n);
+void nmi_safe(void);
+extern u8 *up, *ud;
+#pragma zpsym("up")
+#pragma zpsym("ud")
 void __fastcall__ rom_glyph(u8 code);
 
 #define SCR ((u8 *)0x0400)
@@ -60,7 +68,7 @@ enum { M_GONE, M_OWN, M_FREE, M_RIVAL, M_DEPOT, M_BAND, M_COURIER, M_RUIN };
 /* ---- what is saved to disk: file CAMPAIGN ---------------------------- */
 typedef struct { u8 kind, num; u16 h, day, a, b; char name[15]; } Mark;
 #define MAXMARK 150
-#define JSIZE 5200
+#define JSIZE 5600
 #define QSIZE 900
 struct Campaign {
     char magic[4];
@@ -68,16 +76,15 @@ struct Campaign {
     u16 serial;                 /* offset 20 */
     u16 seq;                    /* offset 22 */
     u16 day, ack, seat;
-    u16 booknum, booklen, books;            /* which rulebook, and how long things are */
+    u16 books;                              /* how long the seat's books are */
     u8 nmark, nq; u16 qlen, jlen, unread;
-    u8 book[BOOK_ROOM];                     /* the rulebook, as it came */
     u8 seatbook[SEAT_ROOM];                 /* what the seat has, as it came */
     Mark mark[MAXMARK];
     u8 q[QSIZE];                /* sealed when full or when told: [len][order]... */
     u8 j[JSIZE];                /* reports: [day lo][day hi][squeezed text][0]... */
 };
 /* One block of memory, so that an update can use all of it: see update() */
-static struct { struct Campaign c; u8 e[BOOK_ROOM + 31]; } A;
+static struct { struct Campaign c; u8 e[SATCHEL_ROOM]; } A;
 #define C A.c
 #define env A.e                             /* the message being read or written */
 typedef char a_part_fits[(sizeof(A) >= UPDATE_ROOM) * 2 - 1];
@@ -87,7 +94,6 @@ static u16 envlen;
 static u8 me[2];                            /* our number, for when C is not there */
 static u8 rkmac[108], rkenc[108];
 static char line[42];
-static u16 phr[128];
 static u8 row, ink = INK;
 static u8 printing;
 
@@ -204,13 +210,23 @@ static void __fastcall__ out(u8 c)
 }
 static void outs(const char *s) { while (*s) out(*s++); }
 static void outn(u16 n) { static char b[7]; utoa(n, b, 10); outs(b); }
+/* ---- the wordlist, under the ROM -------------------------------------------
+ * form 1, version 2, length 2, then 128 phrases of 12 bytes, then records */
+#define WORDS ((u8 *)0xE000)
+#define PHRASES (WORDS + 5)
+#define RECORDS (PHRASES + 128 * 12)
+static u16 wordver;                         /* 0: there is none */
+static void outc(u8 c)                      /* a letter, or a phrase from 128 up */
+{
+    static char ph[12]; static const char *s;
+    if (!(c & 0x80)) { out(c); return; }
+    up = PHRASES + (c & 0x7F) * 12; ud = (u8 *)ph; grab(12);
+    for (s = ph; *s; ++s) out(*s);
+}
 static const u8 *unsqueeze(const u8 *p)
 {
-    static const char *s; static u8 c;
-    while ((c = *p++) != 0) {
-        if (c & 0x80) { s = phrases + phr[c & 0x7F]; while (*s != 1) out(*s++); }
-        else out(c);
-    }
+    static u8 c;
+    while ((c = *p++) != 0) outc(c);
     flushword();
     return p;
 }
@@ -249,15 +265,23 @@ static void mix(const u8 *p, u16 left)
 /* env: kind, warlord(2), tag(8), text. Leaves the tag in t. */
 static u8 t[8];
 static u8 *msg;
+static void macstart(const u8 *h, u16 n)    /* h: kind and warlord. n: how much text will come */
+{
+    memset(sy, 0, 4); memset(sx, 0, 4);
+    sy[0] = h[0]; sy[1] = h[1]; sy[2] = h[2]; sy[3] = n; sx[0] = n >> 8;
+    speck(rkmac);
+}
+static void macmore(const u8 *p, u16 n)     /* in eights, but for the last */
+{
+    static u16 i;
+    for (i = 0; i < n; i += 8) { mix(p + i, n - i); speck(rkmac); }
+}
+static void macend(void) { memcpy(t, sy, 4); memcpy(t + 4, sx, 4); }
 static void mactag(void)
 {
-    static u16 i, n;
+    static u16 n;
     n = envlen - 11;
-    memset(sy, 0, 4); memset(sx, 0, 4);
-    sy[0] = msg[0]; sy[1] = msg[1]; sy[2] = msg[2]; sy[3] = n; sx[0] = n >> 8;
-    speck(rkmac);
-    for (i = 0; i < n; i += 8) { mix(msg + 11 + i, n - i); speck(rkmac); }
-    memcpy(t, sy, 4); memcpy(t + 4, sx, 4);
+    macstart(msg, n); macmore(msg + 11, n); macend();
 }
 static void ctr(void)
 {
@@ -321,7 +345,7 @@ static u8 dos(const char *cmd)
 {
     static int n;
     POKE(0x90, 0);              /* the Kernal leaves the last end-of-file standing in ST */
-    if (*cmd) cbm_write(15, cmd, strlen(cmd));
+    if (*cmd) { strcpy(dosmsg, cmd); n = strlen(cmd); dosmsg[n] = 13; cbm_write(15, dosmsg, n + 1); }      /* as BASIC does */
     n = cbm_read(15, dosmsg, 40);
     POKE(0x90, 0);              /* and it would stop the next read or write dead */
     if (n < 2) { strcpy(dosmsg, "No answer from the drive."); return 255; }
@@ -396,9 +420,9 @@ static u8 load(void)
     static int n; static u8 *p;
     if (!opened("CAMPAIGN") && !opened("CAMPAIGN.NEW")) return 0;
     p = (u8 *)&C;
-    while ((n = cbm_read(2, p, 254)) > 0) p += n;
+    do { n = cbm_read(2, p, 254); if (n > 0) p += n; } while (n == 254);     /* a short read is the end of the file */
     cbm_close(2);
-    if (memcmp(C.magic, "LU4", 4)) { memset(&C, 0, sizeof C); return 0; }
+    if (memcmp(C.magic, "LUP", 4)) { memset(&C, 0, sizeof C); return 0; }
     makekeys();
     settled = 1;
     return 1;
@@ -461,19 +485,27 @@ static void journal(const u8 *s, u16 n)     /* n includes the closing zero */
     memcpy(C.j + C.jlen + 2, s, n);
     C.jlen += n + 2;
 }
-/* ---- the rulebook ------------------------------------------------------------ */
-typedef struct { u8 tag, code, kind, flags, next, len; char word[1]; } Rec;     /* then: length, how it reads */
+/* ---- looking things up in the wordlist ---------------------------------------- */
+typedef struct {
+    u8 *at;                                 /* where it is up there */
+    u8 tag, code, kind, flags, next, len, rest; char word[84];      /* then: length, how it reads */
+} Rec;
 #define SHOW(r) ((u8 *)(r)->word + (r)->len)
-static const Rec *find(u8 tag, const Rec *r)        /* the next one after r; 0: from the start */
+#define SLOTS 7                             /* so many records can be in use at a time */
+static Rec slot[SLOTS]; static u8 si;
+static Rec *newslot(void) { if (++si == SLOTS) si = 0; return slot + si; }
+static const Rec *fetchrec(Rec *r, u8 *at)
 {
-    static const u8 *p;
-    if (r) { p = SHOW(r); p += *p + 1; } else p = C.book;
-    while (p < C.book + C.booklen) {
-        r = (const Rec *)p;
-        if (r->tag == tag) return r;
-        p = SHOW(r); p += *p + 1;
-    }
-    return 0;
+    r->at = at;
+    up = at; ud = &r->tag; grab(7);
+    if (r->rest) { up = at + 7; ud = (u8 *)r->word; grab(r->rest > 84 ? 84 : r->rest); }
+    return r;
+}
+static const Rec *find(u8 tag, const Rec *r)        /* the next one after r, in its place; 0: from the start */
+{
+    static Rec *q;
+    if (r) { q = (Rec *)r; up = r->at + 7 + r->rest; } else { q = newslot(); up = RECORDS; }
+    return seek(tag) ? fetchrec(q, up) : 0;
 }
 static const Rec *coded(u8 tag, u8 c)
 {
@@ -481,12 +513,58 @@ static const Rec *coded(u8 tag, u8 c)
     for (r = find(tag, 0); r; r = find(tag, r)) if (r->code == c) return r;
     return 0;
 }
+/* Read a wordlist from the disk to its place. check: is it really from the server? */
+static u8 whead[11];
+static u8 words(const char *name, u8 check)
+{
+    static u8 b[128], ok; static u16 got_, len, ver; static int k;
+    if (!opened(name)) return 0;
+    got_ = 0; len = 0; ok = 0;
+    if (cbm_read(2, whead, 11) == 11 && whead[0] == 5 && whead[1] == me[0] && whead[2] == me[1])
+        while ((k = cbm_read(2, b, 128)) > 0) {
+            if (!got_) {
+                len = b[3] | (u16)b[4] << 8; ver = b[1] | (u16)b[2] << 8;
+                if (b[0] != VERSION || len < 1550 || len > WORDS_ROOM) break;
+                if (check) macstart(whead, len);
+            }
+            if (k > len - got_) k = len - got_;
+            if (check) macmore(b, k);
+            memcpy(WORDS + got_, b, k);
+            if ((got_ += k) == len) { ok = 1; break; }
+        }
+    cbm_close(2);
+    if (ok && check) { macend(); ok = !memcmp(t, whead + 3, 8); }
+    if (ok) wordver = ver;
+    else if (got_) { wordver = 0; RECORDS[0] = 0; }
+    return ok;
+}
+static u8 keepwords(void)                   /* and from its place to the player's own disk */
+{
+    static u8 b[64], n, e; static u16 i, len;
+    mine(0);
+    say("Writing WORDS...");
+    up = WORDS + 3; ud = (u8 *)&len; grab(2);
+    e = create("WORDS.NEW");
+    if (!e) {
+        cbm_write(2, whead, 11);
+        for (i = 0; i < len; i += n) {
+            n = len - i > 64 ? 64 : len - i;
+            up = WORDS + i; ud = b; grab(n);
+            if (cbm_write(2, b, n) != n) break;
+        }
+    }
+    cbm_close(2);
+    if (!e) e = dos("");
+    if (e) { moan(dosmsg); key(); return 0; }
+    dos("S0:WORDS"); dos("R0:WORDS=WORDS.NEW");
+    return 1;
+}
 
-enum { R_OK, R_BAD, R_OLD, R_NOTOURS, R_GAP, R_RULES, R_NEWER };
+enum { R_OK, R_BAD, R_OLD, R_NOTOURS, R_GAP, R_NEWER };
 static u8 satchel(void)                     /* a whole message is in env */
 {
     static u16 v; static u8 i, gap, tag; static Mark k; static u8 *end, *p;
-    if (envlen < 20 || env[0] < 2 || env[0] > 3) return R_NOTOURS;
+    if (envlen < 20 || env[0] != 2) return R_NOTOURS;
     if (env[1] != C.key[0] || env[2] != C.key[1]) return R_NOTOURS;
     ctr(); mactag();
     if (memcmp(t, env + 3, 8)) return R_BAD;
@@ -495,13 +573,6 @@ static u8 satchel(void)                     /* a whole message is in env */
     if (env[11] != VERSION) return R_NEWER;
     rp = env + 12;
     v = g16();
-    if (env[0] == 3) {                      /* a rulebook */
-        if (v == C.booknum) return R_OLD;
-        if (end - rp > BOOK_ROOM) return R_NEWER;
-        C.booknum = v; C.booklen = end - rp;
-        memcpy(C.book, rp, C.booklen);
-        return R_RULES;
-    }
     if (v <= C.serial) return R_OLD;
     gap = C.serial && v != C.serial + 1;
     C.serial = v;
@@ -528,7 +599,7 @@ static u8 satchel(void)                     /* a whole message is in env */
 }
 static const char *const verdict[] = {
     "read.", "does not open. Wrong codebook?", "is old news.", "is not for us.", "read. One before it is missing!",
-    "holds the current rules.", "needs a newer game disk." };
+    "needs a newer game disk." };
 
 static u8 got, keep;                        /* keep: INBOX is not done with */
 static void finish(void)
@@ -538,7 +609,7 @@ static void finish(void)
     r = satchel();
     if (r == R_BAD || r == R_NEWER) keep = 1;
     if (r == R_OLD) return;                 /* report disks repeat themselves, in case one went astray */
-    if (r == R_OK || r == R_GAP || r == R_RULES) ++got;
+    if (r == R_OK || r == R_GAP) ++got;
     if (row > 22) { wipe(2, 24); row = 2; }
     at(1, row, "Satchel", INK); at(9, row, verdict[r], r == R_BAD || r == R_GAP ? RED : LGREEN);
     ++row;
@@ -564,22 +635,25 @@ static u8 feed(void)
  * signed like everything else that comes from the server. The parts are
  * checked before they are used, joined under another name on the player's own
  * disk, and only then put in place of the old game.
- *
- * NEVER CHANGE what is read here. A game of any age must be able to read an
- * update, or its owner is left behind: he has nothing but email.
- *   0 kind 4   1 warlord   3 tag   11 form 1   12 build   14 part   15 parts
- *   16 length of name   17 name, then the program */
+ *   0 kind 4   1 warlord   3 tag   11 build   13 part   14 parts
+ *   15 length of name   16 name, then the program */
 #define PART ((u8 *)&A)
 static u16 newer;                           /* the build on offer, or 0 */
 static u8 nm[10];
+static u8 offers(const char *name, u8 kind, u8 at, u16 *ver)        /* is there one for us, and what version? */
+{
+    static u8 h[16]; static int n;
+    if (!opened(name)) return 0;
+    n = cbm_read(2, h, 16); cbm_close(2);
+    if (n != 16 || h[0] != kind || h[1] != me[0] || h[2] != me[1]) return 0;
+    *ver = h[at] | (u16)h[at + 1] << 8;
+    return 1;
+}
 static const char *partname(u8 n) { memcpy(nm, "UPDATE ", 7); nm[7] = '0' + n; nm[8] = 0; return (char *)nm; }
 static void lookfornew(u8 here)             /* here: this is his own disk */
 {
-    static u8 h[16], i; static int n;
-    if (!opened(partname(1))) return;
-    n = cbm_read(2, h, 16); cbm_close(2);
-    newer = 0;
-    if (n == 16 && h[0] == 4 && h[1] == me[0] && h[2] == me[1] && h[11] == 1) newer = h[12] | (u16)h[13] << 8;
+    static u8 i;
+    if (!offers(partname(1), 4, 11, &newer)) return;
     if (newer > BUILD) return;
     newer = 0;                              /* we have it, or better: the turn counts and this does not */
     if (here) for (i = 1; i < 4; ++i) { strcpy(line, "S0:"); strcat(line, partname(i)); dos(line); }
@@ -593,13 +667,16 @@ static u8 part(u8 n)                        /* read part n into PART, and check 
         if (!opened(partname(n))) { if (again) { moan("It is not on that disk. Press a key."); key(); } continue; }
         say("Reading...");
         p = PART; envlen = 0;
-        while (envlen < UPDATE_ROOM && (k = cbm_read(2, p, UPDATE_ROOM - envlen > 254 ? 254 : UPDATE_ROOM - envlen)) > 0) { p += k; envlen += k; }
+        do {
+            k = cbm_read(2, p, UPDATE_ROOM - envlen > 254 ? 254 : UPDATE_ROOM - envlen);
+            if (k > 0) { p += k; envlen += k; }
+        } while (k == 254);
         cbm_close(2);
         say("Checking...");
         ok = 0;
         if (envlen > 40 && PART[0] == 4 && PART[1] == me[0] && PART[2] == me[1]) {
             msg = PART; mactag(); msg = env;
-            ok = !memcmp(t, PART + 3, 8) && PART[11] == 1 && (PART[12] | (u16)PART[13] << 8) == newer && PART[14] == n && PART[16] < 17;
+            ok = !memcmp(t, PART + 3, 8) && (PART[11] | (u16)PART[12] << 8) == newer && PART[13] == n && PART[15] < 17;
         }
         if (ok) return 1;
         moan("That part is damaged. Press a key."); key();
@@ -622,10 +699,10 @@ static void update(void)
     for (bad = 0, parts = 1, n = 1; n <= parts; ++n) {
         wipe(12, 14); at(1, 12, "part", INK); num(6, 12, n, HOT);
         if (!part(n)) { bad = 1; break; }
-        parts = PART[15];
+        parts = PART[14];
         at(8, 12, "of", INK); num(11, 12, parts, INK); at(13, 12, "is good", LGREEN);
-        memcpy(to, PART + 17, PART[16]); to[PART[16]] = 0;
-        p = PART + 17 + PART[16]; len = envlen - 17 - PART[16];
+        memcpy(to, PART + 16, PART[15]); to[PART[15]] = 0;
+        p = PART + 16 + PART[15]; len = envlen - 16 - PART[15];
         mine(1);
         say("Writing...");
         if (n == 1) dos("S0:NEW GAME");
@@ -655,25 +732,38 @@ static void update(void)
 }
 static void takein(void)
 {
-    static int n, i; static u8 buf[128], bad, here;
+    static int n, i; static u8 buf[128], bad, here, w_; static u16 v;
     bar("Fetch reports"); row = 2; got = 0; inmsg = 0; ll = 0; bad = 0; keep = 0;
     say("Reading INBOX...");
     dos("I0");
     here = !settled || ours();
     if (!opened("INBOX")) { moan(dosmsg); key(); return; }
-    while ((n = cbm_read(2, buf, 128)) > 0)
+    do {
+        n = cbm_read(2, buf, 128);
         for (i = 0; i < n; ++i) {
             if (buf[i] == 13 || buf[i] == 10) {
                 if (!feed()) { inmsg = 0; bad = 1; }
                 ll = 0;
             } else if (ll < 80) lb[ll++] = buf[i];
         }
+    } while (n == 128);
     cbm_close(2);
     lookfornew(here);
+    /* a newer wordlist goes straight to its place, and to his own disk below */
+    w_ = 0;
+    if (offers("NEW WORDS", 5, 12, &v)) {
+        if (v > wordver) {
+            say("Reading NEW WORDS...");
+            w_ = words("NEW WORDS", 1) ? 1 : 2;
+            at(1, row, w_ == 1 ? "New wordlist read." : "The new wordlist is damaged.", w_ == 1 ? LGREEN : RED);
+        } else if (here) dos("S0:NEW WORDS");
+    }
     if (got && !save()) keep = 1;
+    if (w_ == 1 && keepwords() && here) dos("S0:NEW WORDS");
+    if (w_ == 2) { mine(1); words("WORDS", 0); }                 /* the old one will do until it comes again */
     if (here && settled && !keep && !bad) dos("S0:INBOX");       /* make room for the next one */
     if (bad) moan("A line of INBOX is damaged. Press a key.");
-    else say(got ? "Read your reports. Press a key." : "Nothing new. Press a key.");
+    else say(got || w_ ? "Read your reports. Press a key." : "Nothing new. Press a key.");
     key();
     if (newer) update();
 }
@@ -687,7 +777,7 @@ static void fetch(void)
 }
 /* ---- order slips ------------------------------------------------------------
  * A slip is things to take and steps to walk, or a single command. The words
- * for all of them are in the rulebook; only these belong to the paper itself:
+ * for all of them are in the wordlist; only these belong to the paper itself:
  * TAKE SAY FROM BAND UNDO CLEAR, and a number of DAYS on a line of its own. */
 typedef struct { u8 v; u16 a, n; } Step;
 typedef struct { u8 i; u16 n; } Item;
@@ -710,7 +800,7 @@ static void cleardraft(void) { memset(&D, 0, sizeof D); D.shape = SEND; D.origin
 static void outdays(u16 n) { outn(n); outs(n == 1 ? " day" : " days"); }
 static void outitem(u8 i, u16 n);
 static u8 *op_; static u8 ol;
-/* a line of the rulebook, with its argument where the % is */
+/* a line of the wordlist, with its argument where the % is */
 static void reads(const Rec *r, u16 a, u16 n)
 {
     static u8 c, i; static const Rec *j;
@@ -748,13 +838,13 @@ static void outitem(u8 i, u16 n)
 }
 static void showstep(const Step *s)
 {
-    static const Rec *r, *b;                /* TALK and GIVE are one step: with a number and without */
+    static const Rec *r; static u8 *b;      /* TALK and GIVE are one step: with a number and without */
     for (b = 0, r = find('V', 0); r; r = find('V', r)) {
         if (r->code != s->v || !*SHOW(r)) continue;
-        b = r;
+        b = r->at;
         if (r->kind == NONE ? !s->n : (r->kind != NUMBER && r->kind != MAYBE) || s->n) break;
     }
-    if (b) reads(b, s->a, s->n); else outs("?");
+    if (b) reads(fetchrec(newslot(), b), s->a, s->n); else outs("?");
 }
 static const Rec *command(void)
 {
@@ -840,7 +930,7 @@ static u8 enqueue(void)                     /* put D in the satchel */
 }
 
 /* the order language. next() cuts the line into words in w; match() looks for
- * a word or phrase of the rulebook, and does not mind an S more or less. */
+ * a word or phrase of the wordlist, and does not mind an S more or less. */
 static const char *lp;
 static char w[42];
 static u8 isend(u8 c) { return !c || c == ' ' || c == ',' || c == '.'; }
@@ -944,9 +1034,12 @@ static const char *additem(const Rec *r, u8 given, u16 n)
 static u8 gi; static u16 gn;
 static const char *good(void)               /* "500 AMERICAN ROUNDS" to gi, gn */
 {
-    static const Rec *r;
-    if (!anumber(&gn) || !gn) return "How much of it?";
-    for (r = find('I', 0); r; r = find('I', r)) if (r->flags & I_TRADED && match(r)) { gi = r->code; return 0; }
+    static const Rec *r; static u8 given;
+    given = anumber(&gn) && gn;
+    for (r = find('I', 0); r; r = find('I', r)) if (r->flags & I_TRADED && match(r)) {
+        if (!(r->flags & I_COUNTED)) gn = 1; else if (!given) return "How much of it?";     /* nobody counts lessons */
+        gi = r->code; return 0;
+    }
     for (r = find('I', 0); r; r = find('I', r)) if (match(r)) return about("Which ", r, "? Say whose.");
     return "Nobody trades in that.";
 }
@@ -1055,11 +1148,11 @@ again:
 }
 static const char *parse(void)
 {
-    static const Rec *r; static const u8 *p; static u8 i, l, was; static char b[42]; static Mark *m; static const char *e;
+    static const Rec *r; static char *p, all[60]; static u8 i, l, was; static char b[42]; static Mark *m; static const char *e;
     lp = line;
     for (r = find('M', 0); r; r = find('M', r)) if (match(r)) {      /* one word for several steps */
         if (!(m = place())) return nobody;
-        p = SHOW(r); l = *p++; was = D.n;
+        l = *SHOW(r); memcpy(all, SHOW(r) + 1, l); p = all; was = D.n;
         while (l) {
             for (i = 0; l && *p != '|'; --l, ++p)
                 if (*p == '*') { strcpy(b + i, m->name); i += strlen(m->name); } else b[i++] = *p;
@@ -1081,14 +1174,15 @@ static const char *unfinished(void)
 }
 static void help(void)
 {
-    static u8 pg, l, c; static const u8 *p; static const Rec *r; static const char *s;
+    static u8 pg, l, n, i, b[40], *p; static const Rec *r;
     for (pg = 0; coded('H', pg); ++pg) {
         bar("How to write a slip");
         top = 2; bottom = 24; row = 2; tx = wl = 0; ink = INK;
         for (r = find('H', 0); r; r = find('H', r)) if (r->code == pg)
-            for (p = SHOW(r), l = *p++; l; --l) {
-                c = *p++;
-                if (c & 0x80) { for (s = phrases + phr[c & 0x7F]; *s != 1; ++s) out(*s); } else out(c);
+            for (p = r->at + 8 + r->len, l = r->rest - 1 - r->len; l; l -= n) {      /* too long for a slot */
+                n = l > 40 ? 40 : l;
+                up = p; ud = b; grab(n); p += n;
+                for (i = 0; i < n; ++i) outc(b[i]);
             }
         flushword(); ink = INK;
         foot(coded('H', pg + 1) ? "SPACE for more, or Q" : "Press a key.");
@@ -1098,8 +1192,8 @@ static void help(void)
 static void names(void);
 static u8 norules(void)
 {
-    if (C.booklen) return 0;
-    moan("No rulebook yet. Fetch reports first."); key();
+    if (wordver) return 0;
+    moan("No wordlist yet. Fetch reports first."); key();
     return 1;
 }
 static void compose(void)
@@ -1236,7 +1330,7 @@ static void seal(void)
     say("Coding...");
     env[0] = 1; env[1] = C.key[0]; env[2] = C.key[1];
     wp = env + 11;
-    p8(VERSION); p16(BUILD); u = ++C.seq; p16(u); p16(C.booknum); p8(C.nq);
+    p8(VERSION); p16(BUILD); u = ++C.seq; p16(u); p16(wordver); p8(C.nq);
     for (p = C.q, i = 0; i < C.nq; ++i) { memcpy(wp, p + 1, *p); wp += *p; p += *p + 1; }
     envlen = wp - env;
     mactag(); memcpy(env + 3, t, 8); ctr();
@@ -1369,10 +1463,10 @@ static u8 codebook(u8 ondisk)               /* ondisk: a first disk brings its o
     if (!C.magic[0] || nk[0] != C.key[0] || nk[1] != C.key[1]) {     /* somebody else's: a new war */
         if (C.magic[0] && !sure("This ends your old campaign. Sure? Y/N")) return 0;
         memset(&C, 0, sizeof C);
-        C.unread = 0xFFFF; settled = 0;
+        C.unread = 0xFFFF; settled = 0; wordver = 0; RECORDS[0] = 0;
     }                                                               /* else a new book for the same command */
     memcpy(C.key, nk, 16);
-    memcpy(C.magic, "LU4", 4);
+    memcpy(C.magic, "LUP", 4);
     makekeys();
     return save();
 }
@@ -1457,21 +1551,22 @@ static void table(void)
 
 int main(void)
 {
-    static u8 i; static const char *p;
+    static u8 i;
     msg = env;
     POKE(0xD020, 0); POKE(0xD021, 0);
     POKE(0x0291, 0x80);                     /* no font flipping with SHIFT + C= */
     font_on();
     if (PEEK(0xBA) >= 8) dev = PEEK(0xBA);
     cbm_open(15, dev, 15, "");
-    for (p = phrases, i = 0; i < NPHRASE; ++i) { phr[i] = p - phrases; while (*p != 1) ++p; ++p; }
+    nmi_safe(); RECORDS[0] = 0;
     title();
     i = load();
     wipe(21, 22); at(14, 21, "Press a key", HOT);
     POKE(198, 0);                           /* not one left over from the splash */
     key();
+    if (i) words("WORDS", 0);
     if (!i) {
-        if (codebook(1)) takein();
+        if (codebook(1)) { words("WORDS", 0); takein(); }
         else while (!codebook(0)) {}
     }
     table();

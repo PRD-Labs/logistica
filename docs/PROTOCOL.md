@@ -7,6 +7,10 @@ prose of reports.
 
 All integers are little-endian.
 
+**There is one format, and nothing reads any other.** Orders, reports and the wordlist start with
+its number, `VERSION` in `wire.py`, now 1. Raise it with any change to them. A change to updates
+or to the cipher needs new first disks.
+
 ## Disks
 
 Everything travels on a 35-track `.d64` image, usually attached to an email. A player with
@@ -25,7 +29,7 @@ messages. All three are SEQ files in PETSCII: capitals, digits and punctuation, 
 carriage return after each line. The server also reads shifted PETSCII and ASCII.
 Report disks repeat satchels the player may have missed, so skip any serial number
 already read. Every disk has a different ID, because a 1541 tells disks apart by
-nothing else. The server still accepts armoured text in the body of an email.
+nothing else.
 
 ## Armour
 
@@ -42,7 +46,7 @@ as are leading `>` marks.
 
 ## Envelope
 
-`kind u8` (1 orders, 2 report, 3 rulebook, 4 update), `warlord u16`, `tag 8 bytes`, ciphertext.
+`kind u8` (1 orders, 2 report, 4 update, 5 wordlist), `warlord u16`, `tag 8 bytes`, ciphertext.
 
 Speck64/128 in SIV mode. From the 16-byte codebook key, encrypt the blocks
 `i,0,0,0,0,0,0,0` for i = 0..3; blocks 0-1 are the MAC key, 2-3 the encryption key.
@@ -57,15 +61,32 @@ a game: good enough that rivals cannot forge orders, not meant for real secrets.
 Order messages carry a sequence number and each one counts once, whoever
 mails it. The `From:` address is never trusted.
 
-## Rulebook
+## Two versions
 
-The client has no list of its own of resources, order words, jobs, ambitions, kinds
-of place or help pages. It learns them from the rulebook, kind 3, which leads the
-`INBOX` until the player's orders show that he has the current one. `book.py` makes it.
+A player's disk holds two things that change separately:
 
-`version u8`, `book u16` (a checksum of what follows), then records:
-`tag, code, kind, flags, next` (u8 each), `word`, `reads` (each: length u8, text).
-Skip a tag you do not know. In `reads`, `%` stands for the argument.
+| | file | number |
+|---|---|---|
+| the **engine** | the program | `client/BUILD`: goes up when the client's source changes |
+| the **wordlist** | `WORDS` | kept in the game's database: goes up when anything in the list changes |
+
+Every order carries both. The server sends whichever is behind, or both.
+
+## Wordlist
+
+The engine has no list of its own of resources, order words, jobs, ambitions, kinds of place,
+help pages, or the phrases that reports are written in. `book.py` makes it. It travels as a SEQ
+file, not armoured: `WORDS` on a first disk, `NEW WORDS` with later reports, until the
+player's orders show that he has it. The engine checks it, keeps it on his disk as `WORDS`, and
+takes only a higher number than it has.
+
+`kind u8 = 5, warlord u16, tag 8 bytes`, then, signed but not encrypted: `VERSION u8`, `number
+u16`, `length u16` (from `VERSION` to the end), 128 phrases of 12 bytes padded with 0, and records
+until a 0. At most 8,000 bytes: it lies in the RAM under the Kernal ROM while the game runs.
+
+A record is `tag, code, kind, flags, next, length of word, length of what follows` (u8 each),
+`word`, `reads` (length u8, text). Skip a tag you do not know. In `reads`, `%` stands for the
+argument.
 
 | tag | what | kind | flags | next |
 |---|---|---|---|---|
@@ -86,8 +107,7 @@ for it. Step 20, `EVERY`, belongs to the `OFFER` before it.
 
 ## Orders
 
-**The first three bytes never change**, so the server can always tell which game wrote
-them: `version u8 = 3`, `client build u16`. Then `seq u16`, `book u16` (the rulebook the
+`VERSION u8`, `client build u16`, `seq u16`, `book u16` (the wordlist the
 client has, or 0), `count u8`, and for each order:
 
 | shape | body |
@@ -102,7 +122,7 @@ code. Text: length u8, at most 160 bytes. An ambition is a command.
 
 ## Reports
 
-`version u8`, `serial u16`, `day u16`, `last orders seq u16`, `seat u16` (0 on the road),
+`VERSION u8`, `serial u16`, `day u16`, `last orders seq u16`, `seat u16` (0 on the road),
 `book u16`, then sections of `tag u8, length u16, data`. Skip a tag you do not know.
 
 `B`, what the seat has, ready to be shown. The client does not know what any of it
@@ -123,29 +143,25 @@ text, 0`.
 | 5 band, 6 courier | men | day due |
 | 7 glass | | |
 
-In texts, bytes 128 up are entries in `data/phrases.txt`; client and server must be
-built from the same file.
+In texts, bytes 128 up are phrases from the wordlist. Phrases may be added during a war but
+not changed: old reports on players' disks still use them.
 
 ## Updates
 
-**This section never changes.** A game of any age must be able to read it, because
-its owner can be reached only by email.
-
 If the last build a client reported is lower than the one in `build/logistica.d64`, or it has
 not reported one yet, every report disk also carries the current game as SEQ files
-`UPDATE 1`, `UPDATE 2` and so on, not armoured. Each is at most 16,400 bytes:
+`UPDATE 1`, `UPDATE 2` and so on, not armoured. Each is at most 12,000 bytes:
 
 | at | |
 |---|---|
 | 0 | kind u8 = 4, warlord u16, tag 8 bytes, as in the envelope, but what follows is **not** encrypted |
-| 11 | form u8 = 1 |
-| 12 | build u16 |
-| 14 | part u8, parts u8 |
-| 16 | file to replace: length u8, name |
+| 11 | build u16 |
+| 13 | part u8, parts u8 |
+| 15 | file to replace: length u8, name |
 | | a piece of the program file |
 
 A client ignores an update whose build is not higher than its own, and reads the turn as
-usual. To go back to older code, build it again: it gets a new, higher number.
+usual. To undo a change, build again: that gets a new, higher number.
 
 The client checks the tag of each part, joins them on the player's own disk as `NEW
 GAME`, then deletes the old file and renames the new one.

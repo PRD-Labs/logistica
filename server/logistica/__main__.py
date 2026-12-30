@@ -53,7 +53,7 @@
 """
 import argparse
 import os
-from . import config, disks, mail, manual, players, settings
+from . import book, config, disks, mail, manual, players, settings
 from .db import connect, create_world
 from .engine import World
 from .rules import QUIET_AFTER
@@ -130,8 +130,6 @@ def set_playtest(db, town):
 
 def configure(db, o):
     rs = config.rows(db)
-    if not rs:
-        raise config.Bad("there is no world here, or it was made by an older version. Run newworld, with --wipe if there is an old one")
     if o.act is None:
         return config.menu(db)
     if o.act == "gui":
@@ -169,7 +167,7 @@ def player(db, o):
                             "LEFT JOIN place p ON p.id=w.seat ORDER BY id").fetchall():
             state = "dead" if not r["alive"] else "on the road" if r["party"] else "" if r["confirmed"] else "no orders yet"
             print(f"{r['id']:4} {r['name']:16} {r['email'] or '(no email)':32} {r['town'] or '':14} "
-                  f"last orders day {r['last_order_day']}, payload day {r['last']}  {state}")
+                  f"engine {r['client'] or '?'}, words {r['book'] or '?'}, last orders day {r['last_order_day']}, payload day {r['last']}  {state}")
         return
     if o.act == "add":
         if o.disk and os.path.exists(o.disk):
@@ -193,7 +191,7 @@ def player(db, o):
                        "parties, (SELECT count(*) FROM payload WHERE warlord=%(i)s) payloads", dict(i=w["id"])).fetchone()
         print(f"{w['name']}, warlord {w['id']}{'' if w['alive'] else ', dead'}\nemail     {w['email'] or 'none'}\n"
               f"seat      {World(db).name(w['seat'])}{' (he is on the road)' if w['party'] else ''}\njoined    day {w['joined']}\n"
-              f"sent      {'plain files' if w['files'] else '.d64 disks'}, build {w['client'] or 'unknown'}\norders    last on day {w['last_order_day']}, number {w['last_seq']}\npayloads  {n['payloads']}\n"
+              f"sent      {'plain files' if w['files'] else '.d64 disks'}, engine {w['client'] or 'unknown'}, wordlist {w['book'] or 'unknown'}\norders    last on day {w['last_order_day']}, number {w['last_seq']}\npayloads  {n['payloads']}\n"
               f"holds     {n['places']} places, {n['parties']} parties out\nrenown    {w['renown']}")
     elif o.act == "codebook":
         print(players.codebook(w))
@@ -260,15 +258,20 @@ def main():
         # crontab says. Held until this process ends.
         db.execute("SELECT pg_advisory_lock(1946)")
         db.commit()
-    settings.load(db)
+    ours = settings.world(db)
+    if ours:
+        settings.load(db)
+    elif o.cmd != "newworld":
+        raise SystemExit("there is no world here. Run newworld" if ours is None else
+                         "this world was made by another version, and nothing is carried over. Run newworld --wipe")
     if o.cmd == "newworld":
-        mine = config.changed(config.rows(db))
+        if ours is False and not o.wipe:
+            raise SystemExit("there is a world here already, made by another version. Add --wipe to end it")
+        if o.keep and not ours:
+            raise SystemExit("there are no settings here that this version can keep")
+        mine = config.changed(config.rows(db)) if ours else {}
         try:
-            if o.keep:
-                known = {r["k"] for r in settings.catalogue()}
-                pairs = [(k, v) for k, v in mine.items() if k in known]
-            else:
-                pairs = config.read_file(o.config) if o.config else []
+            pairs = list(mine.items()) if o.keep else config.read_file(o.config) if o.config else []
             print("the world is made; seed", create_world(db, o.seed, o.wipe, pairs))
         except config.Bad as e:
             raise SystemExit(str(e))
@@ -311,12 +314,14 @@ def main():
         db.commit()
     elif o.cmd == "status":
         w = World(db)
+        print(f"engine {disks.game()[0]}, wordlist {book.version(db)}")
         print("day", w.day, "" if w.playtest() is None else "(playtest: new players start close together)")
         for r in w.q("SELECT w.*, p.name seat_name, (SELECT count(*) FROM place WHERE owner=w.id) places, "
                      "(SELECT count(*) FROM party WHERE owner=w.id) parties FROM warlord w LEFT JOIN place p ON p.id=w.seat "
                      "ORDER BY renown DESC, id"):
             print(f"{r['id']:4} {r['name']:16} {'' if r['alive'] else 'DEAD '}seat {r['seat_name']}, {r['places']} places, "
                   f"{r['parties']} parties out, renown {r['renown']}")
+        db.commit()
     elif o.cmd == "chronicle":
         for r in reversed(db.execute("SELECT * FROM chronicle ORDER BY id DESC LIMIT %s", (o.n,)).fetchall()):
             print(f"day {r['day']}: {r['text']}")

@@ -11,6 +11,8 @@ the game's values over rules.py before it starts.
 To let umpires change something else, add a line to TABLE and make a world.
 """
 import copy
+import zlib
+from pathlib import Path
 from . import config, rules as R
 
 TERRAINS = [t[0] for t in R.TERRAIN if t[0] not in ("SEA", "GLASS")]
@@ -74,6 +76,15 @@ TABLE = {
         *((f"ARMOUR.{k}", N, 0, .95, f"share of blows stopped by {k if k == 'shields' else k + ' armour'}") for k in R.ARMOUR),
         ("ARMOUR_GUNS", N, 0, 1, "share of that which is no good against guns"),
         *((f"ARMOUR_WEIGHT.{k}", N, 0, 100, f"weight of a {'shield' if k == 'shields' else 'suit of ' + k + ' armour'}, in rations") for k in R.ARMOUR_WEIGHT)],
+    "Know-how": [
+        *((f"KNOWN.{k}", W, 0, 1, f"1: everybody has always known {n}. 0: it has to be learnt") for k, n in R.SUBJECT.items()),
+        *((f"STUDY_DAYS.{k}", N, 1, 1000000, f"days of one person's study to work out {n}, with no teacher") for k, n in R.SUBJECT.items()),
+        ("LESSON_TIME", N, .001, 1, "how long it takes with a teacher, as a share of that"),
+        ("LESSON_FEE", N, 0, 1000, "rations a free town wants, for each day of study it saves you"),
+        ("FARMING_GAIN", N, 1, 100, "what better farming multiplies a farm's yield by"),
+        ("BREEDING_GAIN", N, 1, 100, "what horse breeding multiplies the number of foals by"),
+        *((f"LORE.{k}", N, 0, 1, f"chance that a free town of the right sort knows {n}", True) for k, n in R.SUBJECT.items()),
+        ("LORE_NEAR", W, 0, 50, "marches from the glass within which a town may know about armour", True)],
     "Guns and ships": [
         ("OLD_WORLD_LEFT", N, 0, 1, "the share of today's guns that are left", True),
         ("ROUNDS_PER_GUN", W, 0, 10000, "rounds lying beside each gun, on average", True),
@@ -95,8 +106,12 @@ def _arms(k, name, about, *more):
     return name, about, ("wood", f"WOOD_IN.{k}", "wood"), ("metal", f"METAL_IN.{k}", "metal"), (None, f"LABOUR.{k}", "days of work"), *more
 
 
-def _armour(k, name):
-    return _arms(k, name, "worn", (None, f"ARMOUR.{k}", "of blows stopped"), (None, f"ARMOUR_WEIGHT.{k}", "in weight"))
+def _study(k):
+    return (None, f"STUDY_DAYS.{k}", "days of study first"), (None, f"KNOWN.{k}", "known to all: 1")
+
+
+def _armour(k, name, *more):
+    return _arms(k, name, "worn", (None, f"ARMOUR.{k}", "of blows stopped"), (None, f"ARMOUR_WEIGHT.{k}", "in weight"), *more)
 
 
 def _full(table):
@@ -114,15 +129,17 @@ TREE = {
     "feed": ("Animal feed", "", ("farms", "FEED_YIELD", "in place of one ration")),
     "horses": ("Horses", "", ("grass", "WINTER_GRASS", "of its needs from winter grass"), ("feed", "HORSE_EATS", "feed a day without grass"),
                (None, "HORSE_BREED", "foals a year")),
+    "farming": ("Better farming", "know-how", ("farms", "STUDY_DAYS.farming", "days of study"), (None, "KNOWN.farming", "known to all: 1"), (None, "FARMING_GAIN", "times the yield")),
+    "breeding": ("Horse breeding", "know-how", ("horses", "STUDY_DAYS.breeding", "days of study"), (None, "KNOWN.breeding", "known to all: 1"), (None, "BREEDING_GAIN", "times the foals")),
     "spear": _arms("arms", "Spear", "a weapon", (None, "SPEAR_POWER", "in a fight")),
-    "bow": _arms("bows", "Bow", "a weapon", (None, "BOW_POWER", "in a fight"), (None, "BOW_WALL", "defending walls")),
+    "bow": _arms("bows", "Bow", "a weapon", (None, "BOW_POWER", "in a fight"), (None, "BOW_WALL", "defending walls"), *_study("bows")),
     "shield": _armour("shields", "Shield"),
-    "medium": _armour("medium", "Medium armour"),
-    "heavy": _armour("heavy", "Heavy armour"),
+    "medium": _armour("medium", "Medium armour", *_study("medium")),
+    "heavy": _armour("heavy", "Heavy armour", ("medium", None, ""), *_study("heavy")),
     "cart": ("Handcart", "one person pushes it", ("wood", "CART_WOOD", "wood"), *_full("CART_HOLDS")),
     "raft": ("Raft", "", ("wood", "RAFT_WOOD", "wood for each person")),
     "walls": ("Walls", "", ("wood", "WALL_WOOD", "wood for the first level")),
-    "wagon": ("Wagon", "one person drives it", ("wood", "WAGON_WOOD", "wood"), ("horses", "WAGON_TEAM", "horses"), *_full("WAGON_HOLDS")),
+    "wagon": ("Wagon", "one person drives it", ("wood", "WAGON_WOOD", "wood"), ("horses", "WAGON_TEAM", "horses"), *_study("wagons"), *_full("WAGON_HOLDS")),
 }
 
 
@@ -161,12 +178,24 @@ def catalogue():
 def lay(pairs=()):
     """The standard rules, with these over them."""
     for n, v in {**STANDARD, **dict(pairs)}.items():
-        if n in STANDARD:                       # a setting that newer code has dropped is no harm
-            _put(n, int(v) if isinstance(STANDARD[n], int) and v == int(v) else v)
+        _put(n, int(v) if isinstance(STANDARD[n], int) and v == int(v) else v)
+
+
+def made_for():
+    """A mark of the database this code wants: its tables, and its settings."""
+    return f"{zlib.crc32((Path(__file__).with_name('schema.sql').read_text() + repr([(r['k'], r['whole']) for r in catalogue()])).encode()):08x}"
+
+
+def world(db):
+    """None if there is no world, else whether this very version made it. No other will do: nothing is carried over."""
+    if not db.execute("SELECT to_regclass('meta') t").fetchone()["t"]:
+        return None
+    r = db.execute("SELECT v FROM meta WHERE k='made_for'").fetchone()
+    return bool(r) and r["v"] == made_for()
 
 
 def load(db):
-    """This game's rules from now on. Before there is a game, the standard ones."""
+    """This game's rules from now on."""
     lay((r["k"], r["v"]) for r in config.rows(db))
 
 
@@ -180,6 +209,7 @@ def ready(pairs):
 
 def store(cur, rows):
     """Write the settings and the tree of a new game."""
+    cur.execute("INSERT INTO meta VALUES ('made_for', %s)", (made_for(),))
     cols = list(rows[0])
     cur.executemany(f"INSERT INTO setting ({','.join(cols)}) VALUES ({','.join(['%s'] * len(cols))})", [tuple(r.values()) for r in rows])
     cur.executemany("INSERT INTO tech VALUES (%s,%s,%s,%s)", [(k, i, name, about) for i, (k, (name, about, *_)) in enumerate(TREE.items())])

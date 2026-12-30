@@ -28,7 +28,6 @@ COST = [t[1] for t in TERRAIN]
 FORAGE = [t[4] for t in TERRAIN]
 HAZARD = [t[5] for t in TERRAIN]
 
-YEAR = 360                      # days
 FIRST_DAY = 75                  # early spring in the north
 MAX_SATCHEL = 1500              # bytes of plain text in one mailed satchel
 QUIET_AFTER = 90                # stop writing to a warlord silent this long
@@ -62,7 +61,7 @@ FARM_WORKERS = 10               # the most that are any use on one
 FARM_FIRST = .4                 # how well one works alone, against the same man in a full crew
 FEED_YIELD = .75                # feed grown by a man who would have grown one ration
 FARMS = dict(STEPPE=30, FARMLAND=45, FOREST=25, JUNGLE=25, HILLS=25, MOUNTAIN=12, DESERT=15, TUNDRA=12, ICE=2, MARSH=20)
-JOBS = ("farm", "feed", "wood", "craft", "build")
+JOBS = ("farm", "feed", "wood", "craft", "build", "study")
 CART_WOOD = 20                  # to build one. There is never more than one to a person
 RAFT_WOOD = 5                   # a head
 
@@ -88,6 +87,24 @@ HORSE_POWER = 1.3               # riders in the open count for this much more. A
 ARMOUR = dict(shields=.2, medium=.35, heavy=.5)         # the share of blows it stops
 ARMOUR_GUNS = .7                # the share of that which is no good against guns
 ARMOUR_WEIGHT = dict(shields=2, medium=5, heavy=8)      # in rations. It rides on wheels if there is room
+
+# Know-how. It lives in towns, not in warlords: it has to be found out, or
+# learnt from people who have it, and then it has to walk home.
+SUBJECTS = ("bows", "wagons", "farming", "breeding", "medium", "heavy")
+SUBJECT = dict(bows="bows", wagons="wagons", farming="better farming", breeding="horse breeding", medium="medium armour", heavy="heavy armour")
+SKILL = dict(bows="make good bows", wagons="build wagons", farming="know how to farm", breeding="breed horses", medium="make medium armour",
+             heavy="make heavy armour")
+STUDY_DAYS = dict(bows=500, wagons=800, farming=1500, breeding=1500, medium=2000, heavy=5000)      # of one person's time, with no teacher
+BEFORE = dict(heavy="medium")   # what must be known first
+KNOWN = dict.fromkeys(SUBJECTS, 0)                      # 1: everybody has always known it
+LESSON_TIME = .2                # with a teacher, as a share of that
+LESSON_FEE = .2                 # rations a free town wants, for each day of study it saves you
+FARMING_GAIN = 1.25             # farms where they know better farming, against the rest
+BREEDING_GAIN = 3               # and herds where they know horse breeding
+# The chance that a free town of the right sort knows it: bows near forest,
+# breeding on grassland, farming on farmland, armour near the glass, wagons anywhere
+LORE = dict(bows=.35, wagons=.15, farming=.3, breeding=.25, medium=.3, heavy=.1)
+LORE_NEAR = 4                   # marches from the glass that count as near
 
 # What the old world left. Guns per head are the real figures for each country
 # (data/guns.csv) times this. Nobody can make another.
@@ -118,30 +135,32 @@ GRUMBLE_AT, BREAK_AT = 30, 60   # days without word from the warlord
 
 # the verbs of an order slip; each step is (verb, a, n)
 GO, HEAD, WAIT, DROP, TALK, STORM, RAID, HOLD, DIG, SETTLE, RETURN, BOARD, ARM, OFFER, FOR = range(1, 16)
-CUT = 17
+CUT, LEARN, TEACH = 17, 18, 19     # the last two: a = which of SUBJECTS
 TRADE = 16                      # stewards write this one; players cannot
-VERBS = ["", "GO", "HEAD", "WAIT", "DROP", "TALK", "STORM", "RAID", "HOLD", "DIG", "SETTLE", "RETURN", "BOARD", "ARM", "OFFER", "FOR", "TRADE", "CUT"]
+VERBS = ["", "GO", "HEAD", "WAIT", "DROP", "TALK", "STORM", "RAID", "HOLD", "DIG", "SETTLE", "RETURN", "BOARD", "ARM", "OFFER", "FOR", "TRADE", "CUT", "LEARN", "TEACH"]
 MAX_STEPS = 12
 SETTLE_MIN = 40
 LETTER = 160                    # letters are short: paper is Old World too
 
 FOOD, WOOD, ARMS, GUNS, ROUNDS, FEED, HERD, BOWS, SHIELDS, MEDIUM, HEAVY, METAL = range(1, 13)
-FIRST_EXTRA = 13
+FIRST_EXTRA = 13                # up to 20
+TEACHING = 24                   # plus which of SUBJECTS: the teaching of it, as something to trade
 COLUMN = {FOOD: "food", WOOD: "wood", ARMS: "arms", FEED: "feed", HERD: "horses", BOWS: "bows", SHIELDS: "shields", MEDIUM: "medium", HEAVY: "heavy", METAL: "metal"}
 GOODS = ["", "rations", "wood", "spears", "guns", "rounds", "animal feed", "horses", "bows", "shields", "medium armour", "heavy armour", "metal"]
 GOODS_WEIGHT = [0, 1, 1, 1, 4, 1 / 50, 1, 0, 1, 2, 5, 8, 1]     # in rations; guns and rounds match GUN_WEIGHT and ROUNDS_PER_RATION. Horses walk
 
 # Resources that need no rules of their own: they lie in towns, are carried,
 # dug up, looted, delivered and traded. Add one here and nothing else changes:
-# the C64 learns of it from the rulebook. At most eight.
+# the C64 learns of it from the wordlist. At most eight.
 #   name    one word, 9 letters at most
 #   weight  in rations. A cart holds 40
 #   start   how many a town begins with for every 100 people
 #   dig     how many a digger turns up in a day on glass
 # e.g. dict(name="medicine", weight=.2, start=5, dig=.05)
 EXTRAS = []
-BOOK_ROOM = 3000                # bytes a C64 keeps for the rulebook
-UPDATE_ROOM = 16400             # one part of a game update. Never raise it: old games have no more room
+WORDS_ROOM = 8000               # bytes a C64 has for it, under its Kernal ROM
+SATCHEL_ROOM = 2200             # and for one coded message
+UPDATE_ROOM = 12000             # one part of a game update: what a C64 can hold at once
 SEAT_ROOM = 500                 # and for the books of the seat
 
 KEEP_DAYS = 15                  # a steward never trades away his last fortnight of food
@@ -156,11 +175,22 @@ START = dict(pop=420, food=9000, wood=300, carts=5, arms=60, bows=20, shields=20
 
 
 def goods_name(kind):
+    if kind >= TEACHING:
+        return "the teaching of " + SUBJECT[SUBJECTS[kind - TEACHING]]
     return GOODS[kind] if kind < FIRST_EXTRA else EXTRAS[kind - FIRST_EXTRA]["name"]
 
 
-def goods_weight(kind):
-    return GOODS_WEIGHT[kind] if kind < FIRST_EXTRA else EXTRAS[kind - FIRST_EXTRA]["weight"]
+def walks(kind):
+    """Does it need no cart?"""
+    return kind == HERD or kind >= TEACHING
+
+
+def bit(subject):
+    return 1 << SUBJECTS.index(subject)
+
+
+def known_to_all():
+    return sum(bit(s) for s in SUBJECTS if KNOWN[s])
 
 
 def resource(kind):

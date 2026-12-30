@@ -15,7 +15,7 @@ you what they saw. Nothing else ever tells you anything.
 | `docs/PROTOCOL.md` | the coded message, byte by byte |
 | `python -m logistica config gui` | change the numbers of one game |
 | `server/logistica/rules.py` | the standard value of every number |
-| `server/logistica/book.py` | what the C64 is told about the rules |
+| `server/logistica/book.py` | the wordlist: what the C64 is told about the game |
 | `build/logistica.d64` | the game disk |
 
 ![The opening and main screens on a Commodore 64](docs/screens.png)
@@ -105,7 +105,7 @@ link it belongs to. Give heavy armour some wood and a line appears; set a number
 goes. In the menu it is `T`.
 
 Both show the same thing: paces, farms and their crews, horses, feed, wagons, carts and how much of each thing they hold, wood,
-arms and armour, food, guns, ships, and what a new warlord starts with. The page is served on this
+arms and armour, know-how, food, guns, ships, and what a new warlord starts with. The page is served on this
 machine only, to whoever has the address it prints, until you press Ctrl-C. For a
 server somewhere else, use `--no-browser --port 8064` and the `ssh` line it prints.
 
@@ -127,9 +127,12 @@ names, descriptions, limits, standard values and this game's values. The tree is
 
 ## Changing the game
 
-**Rules, words and resources need no new client.** The C64 is sent a rulebook with
-everything it must know: resources, order words, jobs, ambitions, kinds of place, help.
-Change it on the server and each player gets the new one with his next reports.
+**There are two versions to track: the engine and the wordlist.** The engine is the C64
+program. The wordlist is a file beside it with everything it must know about the game:
+resources, order words, jobs, ambitions, kinds of place, help, and the phrases of reports.
+Most changes touch only the wordlist, and settings can too. Each player gets the new one
+with his next reports, and his C64 takes it in without asking. `status` shows both current
+numbers, and `player list` shows who has what.
 
 A simple resource, one that is only found, carried, looted and traded, is one line in
 `EXTRAS` in `rules.py`:
@@ -140,13 +143,14 @@ At most eight. One that *does* something, as food feeds people, also needs its r
 `engine.py`. Adding to the end of `EXTRAS` is safe in the middle of a war. Removing or
 reordering is not, and towns get their starting stock only when a world is made.
 
-**A new client goes out by itself.** Every order disk says which build wrote it. When
+**A new engine goes out by itself too.** Every order disk says which build wrote it. When
 that is older than the one in `build/logistica.d64`, his next report disk carries the new game and
 his C64 offers to install it. The build number in `client/BUILD` goes up by itself when
 `make` finds the client changed: commit it. The splash is not updated, only the game.
 
-**The world is not carried over.** This is an alpha: when the database changes, wipe it.
-Everyone must join again.
+**Nothing is carried over from another version.** This is an alpha. When the tables or the list
+of settings change, the server refuses the old world until you wipe it. Everyone must join
+again, with a new first disk.
 
     python -m logistica newworld --wipe
 

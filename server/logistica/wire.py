@@ -5,8 +5,8 @@ import struct
 from pathlib import Path
 from . import rules as R
 
-VERSION = 3
-SEND, WORK, RECALL, AMBITION, SPREAD, DEAL, MAKE = range(1, 8)
+VERSION = 1                     # of orders, reports and the wordlist alike. Nothing reads any other: change it with the format
+SEND, WORK, RECALL, AMBITION, SPREAD, DEAL, MAKE, STUDY = range(1, 9)
 ACCEPT, END = 1, 2
 F_HORSE, F_BOAT, F_RIDER, F_SHIP, F_LEAD = 1, 2, 4, 8, 16
 PACK_SHIFT = 5                  # top three bits: days of food past two for the messenger who takes the order
@@ -18,14 +18,6 @@ _BY_LEN = sorted(((p.encode(), 128 + i) for i, p in enumerate(PHRASES)), key=lam
 
 class BadOrder(ValueError):
     pass
-
-
-class Outdated(BadOrder):
-    """Orders from a game that speaks another version of all this."""
-    def __init__(self, client):
-        super().__init__("your game is an old one and we cannot read its orders any more. Install the new game from your report disk "
-                         "(press F, then Y) and write them again")
-        self.client = client
 
 
 def squeeze(text):
@@ -71,7 +63,7 @@ class Reader:
 
 
 # --- orders: client to server ---------------------------------------------
-# On the wire an order speaks the rulebook's language (book.py): items, steps
+# On the wire an order speaks the wordlist's language (book.py): items, steps
 # and commands by code. In here it is a plain dict the engine understands.
 
 _SEND, _BAND, _COMMAND = 1, 2, 3
@@ -92,7 +84,9 @@ def pack_orders(seq, orders, book=0, client=0):
             items.append((B.PACK, 2 + (fl >> PACK_SHIFT)))
         steps_ = []
         for v, a, n in o.get("steps", ()):
-            if v in (R.OFFER, R.FOR) and good(a):
+            if v in (R.LEARN, R.TEACH):
+                steps_.append(((B.LEARN if v == R.LEARN else B.TEACH) + a, 0, 0))
+            elif v in (R.OFFER, R.FOR) and good(a):
                 steps_.append((v, B.goods_item(*good(a)), n))
                 every = a >> 8 or every if v == R.FOR else a >> 8
                 if v == R.FOR and every:
@@ -111,23 +105,23 @@ def pack_orders(seq, orders, book=0, client=0):
             out += bytes([_BAND, o["num"]]) + _items(items) + steps_
         else:
             code, values, name = {WORK: (B.WORK, o.get("work"), ""), SPREAD: (B.TELL, (), ""), AMBITION: (B.WISH + o.get("kind", 0), (o.get("n", 0),), o.get("name", "")),
-                                  MAKE: (B.MAKE + (o.get("what") or 0), (), ""), DEAL: (B.ACCEPT if o.get("what") == ACCEPT else B.END, (o.get("id", 0),), "")}[op]
+                                  STUDY: (B.STUDY + (o.get("what") or 0), (), ""), MAKE: (B.MAKE + (o.get("what") or 0), (), ""), DEAL: (B.ACCEPT if o.get("what") == ACCEPT else B.END, (o.get("id", 0),), "")}[op]
             out += bytes([_COMMAND, code]) + u16(o.get("origin", 0)) + _items(items) + bytes([len(values)]) + b"".join(map(u16, values)) + pstr(name)
     return bytes(out)
 
 
 def unpack_orders(b):
-    """(number, the client's rulebook, [orders])"""
+    """(number, the client's wordlist, [orders])"""
     r = Reader(b)
-    version, client = r.num(1), r.num(2)        # these three bytes never change: see docs/PROTOCOL.md
-    if version != VERSION:
-        raise Outdated(client)
+    if r.num(1) != VERSION:
+        raise BadOrder("they are not from this game. If your next reports offer a newer one, install it and write them again")
+    r.num(2)                                    # the engine, which client() tells
     seq, book, n = r.num(2), r.num(2), r.num(1)
     return seq, book, [_unpack(r) for _ in range(n)]
 
 
 def client(b):
-    """The build of the game that wrote these orders, whatever else they say."""
+    """The build of the engine that wrote these orders."""
     return Reader(b[1:]).num(2)
 
 
@@ -176,6 +170,8 @@ def _unpack(r):
             o.update(op=DEAL, id=one, what=ACCEPT if code == B.ACCEPT else END)
         elif code == B.TELL:
             o["op"] = SPREAD
+        elif B.STUDY <= code < B.STUDY + len(R.SUBJECTS):
+            o.update(op=STUDY, what=code - B.STUDY)
         elif B.MAKE <= code < B.MAKE + len(R.MAKING):
             o.update(op=MAKE, what=code - B.MAKE)
         elif B.WISH < code <= B.WISH + max(R.AMBITIONS):
@@ -202,13 +198,16 @@ def steps(r):
                 raise BadOrder("every how many days?")
             out[-2][1] |= n << 8
             continue
+        for base, verb in ((B.LEARN, R.LEARN), (B.TEACH, R.TEACH)):
+            if base <= v < base + len(R.SUBJECTS):
+                v, a, n = verb, v - base, 0
         if v in (R.OFFER, R.FOR):
             g = B.item_goods(a)
             a = pack_good(*g) if g else 0
         out.append([v, a, n])
     if not 0 < len(out) <= R.MAX_STEPS:
         raise BadOrder(f"a slip holds 1 to {R.MAX_STEPS} steps")
-    if any(not (R.GO <= v <= R.FOR or v == R.CUT) or v == R.HEAD and not 1 <= a <= 8 for v, a, n in out):
+    if any(not (R.GO <= v <= R.FOR or v in (R.CUT, R.LEARN, R.TEACH)) or v == R.HEAD and not 1 <= a <= 8 for v, a, n in out):
         raise BadOrder("a step makes no sense")
     for i, (v, a, n) in enumerate(out):
         pair = v == R.OFFER and i + 1 < len(out) and out[i + 1][0] == R.FOR or v == R.FOR and i and out[i - 1][0] == R.OFFER
@@ -224,7 +223,7 @@ def pack_good(kind, make=0, every=0):
 def good(a):
     """(kind, make) or None. Guns and rounds have a make, nothing else does."""
     kind, make = a & 31, a >> 5 & 7
-    if not R.FOOD <= kind < R.FIRST_EXTRA + len(R.EXTRAS) or (kind in (R.GUNS, R.ROUNDS)) != (1 <= make < len(R.MAKES)):
+    if not (R.FOOD <= kind < R.FIRST_EXTRA + len(R.EXTRAS) or R.TEACHING <= kind < R.TEACHING + len(R.SUBJECTS)) or (kind in (R.GUNS, R.ROUNDS)) != (1 <= make < len(R.MAKES)):
         return None
     return kind, make
 

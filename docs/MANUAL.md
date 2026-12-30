@@ -53,6 +53,8 @@ Press `O`, then `N`, and write a slip, one step on each line:
 | `RAID` | take what you can carry, and keep walking |
 | `HOLD n` | hold the road against everyone. At your own town, join its guard for good |
 | `DIG n` | search the glass for guns, rounds and metal. It kills people |
+| `LEARN` subject | stay and be taught something. See *Know-how* |
+| `TEACH` subject | the other way round |
 | `CUT n` | cut wood, in a forest or beside one |
 | `SETTLE` name | found a town. Needs 40 people and empty ground |
 | `BOARD` | take over a ship lying where they stand |
@@ -65,7 +67,7 @@ Who goes: `TAKE 20 MEN 10 SPEARS 5 CARTS 200 FOOD`, `TAKE HORSES`, `TAKE BOAT`,
 Other slips:
 
 * `FROM BRNO` sends people from another town of yours.
-* `WORK 6 1 1 1 1` sets a town's hands, in tenths, to fields, feed, wood, arms, walls.
+* `WORK 5 1 1 1 1 1` sets a town's hands, in tenths, to fields, feed, wood, arms, walls, study.
 * `BAND 12`, then steps, gives new orders to people already out.
 * `LEAD`, on any slip from your seat, means you go with them.
 * `TELL ALL` sends a man to every town and band to say where you are.
@@ -180,7 +182,7 @@ rides and pushes a cart.
 
 `TAKE 2 WAGONS` takes two horses for each. A wagon holds six times as much as a cart, and
 needs somebody to drive it. If the wagons are not there
-your steward builds them, 60 wood apiece.
+your steward builds them, 60 wood apiece, provided his town knows how.
 
 | | pace |
 |---|---|
@@ -204,10 +206,41 @@ Horses breed slowly in a town that feeds them. If you let the feed run out in wi
 the herd shrinks, but a town with grass near it always keeps a few, usually four. Hungry
 men eat horses.
 
+## Know-how
+
+Some things have been forgotten: **bows, wagons, better farming, horse breeding, medium
+armour** and **heavy armour**. You can use what you find ready made, but a town can only make a
+thing, or do it well, when its people know how.
+
+Here and there a town remembers. Your people will say so: *They make good bows here.* Send some
+to learn:
+
+    TAKE 5 MEN 5 CARTS 200 FOOD
+    GO TO BRNO
+    LEARN BOWS
+    RETURN
+
+* They stay until they have it. The more of them, the sooner. Bows take five people twenty days;
+  heavy armour takes ten of them a hundred.
+* A free town wants food for its trouble, more for harder things. If you have raided it, it will
+  teach you nothing.
+* Another warlord's town teaches nobody without a bargain: `OFFER 300 FOOD FOR BOWS TEACHING`. He
+  does not forget it by selling it.
+* **What they learn is in their heads.** Your town knows it when they get home. If nobody gets
+  home, nobody knows it.
+* What one of your towns knows, the others do not. `TEACH BOWS`, in place of `LEARN`, sends
+  people from a town that knows to one that does not.
+* Take a town and you have what it knows.
+
+`STUDY BOWS` is for when nobody will teach you. The town works it out with the hands you set to
+study. It takes five times as long.
+
+Nobody can follow heavy armour who does not know medium armour.
+
 ## Arms and armour
 
 `MAKE BOWS` tells a town what the hands set to `ARMS` should make. It goes on until you say
-otherwise. A town starts on spears.
+otherwise. A town starts on spears. It must know how to make bows and the heavier armour first.
 
 | | takes | days of work | |
 |---|---|---|---|

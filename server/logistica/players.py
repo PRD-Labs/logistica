@@ -99,7 +99,7 @@ def write_report(db, folder, stem, w, span):
     folder = Path(folder)
     if not w["files"] or span[2]:
         return write(folder / f"{stem}.d64", disks.make(db, w, *span))
-    for old in (folder / stem).glob("UPDATE *"):
+    for old in [*(folder / stem).glob("UPDATE *"), *(folder / stem).glob("NEW WORDS")]:
         old.unlink()
     for name, data in disks.files(db, w, *span):
         write(folder / stem / name, data)

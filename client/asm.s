@@ -95,5 +95,75 @@ _rom_glyph:
         sta $01
         cli
         rts
+
+; The wordlist lies in the RAM under the Kernal, from $E000. Writing there needs
+; nothing special. Reading means switching the ROM off for a moment, and then
+; there must be no interrupts: IRQ is held off, and nmi_safe() leaves something
+; harmless for the RESTORE key.
+        .export _seek, _grab, _nmi_safe
+        .exportzp _up, _ud
+_up     = $63           ; where to read, up there
+_ud     = $65           ; where to put it
+want    = $67
+
+; unsigned char __fastcall__ seek(unsigned char tag) - move up to the next record
+; with this tag. 0 if there is none
+_seek:  sta want
+        sei
+        lda $01
+        pha
+        and #$f8
+        ora #$05
+        sta $01
+@next:  ldy #0
+        lda (_up),y
+        beq @out
+        cmp want
+        beq @out
+        ldy #6                  ; what follows the seven bytes of the header
+        lda (_up),y
+        sec
+        adc #6
+        bcc @low
+        inc _up+1               ; 7 + 249 or more
+        clc
+@low:   adc _up
+        sta _up
+        bcc @next
+        inc _up+1
+        bcs @next
+@out:   tax
+        pla
+        sta $01
+        cli
+        txa
+        ldx #0
+        rts
+
+; void __fastcall__ grab(unsigned char n) - n bytes, 1 to 128, from up to ud
+_grab:  tay
+        dey
+        sei
+        lda $01
+        pha
+        and #$f8
+        ora #$05
+        sta $01
+@b:     lda (_up),y
+        sta (_ud),y
+        dey
+        bpl @b
+        pla
+        sta $01
+        cli
+        rts
+
+_nmi_safe:
+        lda #<@rti
+        sta $fffa
+        lda #>@rti
+        sta $fffb
+        rts
+@rti:   rti
         .segment "BSS"
 _gl:    .res 8

@@ -12,7 +12,7 @@ else
 BOOT = build/boot.prg
 endif
 all: build/logistica.d64
-client/gen.h: client/main.c client/asm.s client/ascii.h tools/genheader.py data/phrases.txt server/logistica/rules.py server/logistica/wire.py
+client/gen.h: client/main.c client/asm.s client/ascii.h tools/genheader.py server/logistica/rules.py server/logistica/wire.py
 	$(PY) tools/genheader.py
 build/logistica.prg: client/main.c client/asm.s client/gen.h client/ascii.h
 	mkdir -p build

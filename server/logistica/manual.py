@@ -37,11 +37,7 @@ def read_disk(db, path):
         if kind != cipher.ORDERS:
             break
         plain = cipher.unseal(bytes(w["key"]), env)
-        try:
-            seq, edition, orders = W.unpack_orders(plain)
-        except W.Outdated as e:
-            e.wid = wid
-            raise
+        seq, edition, orders = W.unpack_orders(plain)
         done = db.execute("SELECT 1 FROM orders WHERE warlord=%s AND seq=%s", (wid, seq)).fetchone()
         return dict(w, book=edition, client=W.client(plain), files=len(data) not in disks.SIZES), seq, None if done else orders
     raise cipher.Garbled("there are no orders in its OUTBOX")
@@ -67,12 +63,9 @@ def check(db, folder):
 def run(db, folder, days=1):
     """Carry out the folder's orders and pass the time, inside one transaction.
     Returns (day, the disks read). The caller commits, then writes the files."""
-    good, bad = check(db, folder)
+    good, _ = check(db, folder)
     db.execute("SELECT pg_advisory_xact_lock(1945)")
     world = World(db)
-    for _path, e in bad:
-        if isinstance(e, W.Outdated):           # his report disk will have the new game on it
-            db.execute("UPDATE warlord SET client=%s WHERE id=%s", (e.client, e.wid))
     for _path, w, seq, orders in good:
         if orders is not None:
             db.execute("INSERT INTO orders (warlord, seq, body) VALUES (%s,%s,%s)", (w["id"], seq, json.dumps(orders)))

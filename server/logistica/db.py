@@ -60,6 +60,8 @@ def create_world(db, seed=None, wipe=False, pairs=()):
                               rng.randint(0, 200) if cut else rng.randint(0, 30), int(pop * rng.uniform(.03, .1)), int(pop * rng.uniform(0, .04)), int(pop * rng.uniform(0, .04)), rng.choice([0, 0, 2, 4, 9]),
                               rng.choice([0, 0, 0, 1, 1, 2]), 0, *guns[r["country"]], json.dumps(seed_guns(rng, pop, *guns[r["country"]])), json.dumps(seed_stores(rng, pop)), rng.randint(0, 3),
                               cut, pasture(lambda c: terr[c], int(r["cell"])), *((7, 1, 1) if cut else (8, 0, 1))))
+        glass = [int(r["cell"]) for r in csv.DictReader(open(DATA / "places.csv")) if r["kind"] == "glass"]
+        cur.executemany("UPDATE place SET knows=%s WHERE id=%s", seed_lore(rng, terr, [int(r["cell"]) for r in rows], glass))
         cur.executemany("INSERT INTO ship (id,name,cell) VALUES (%s,%s,%s)", seed_ships(rng, terr, rows))
     db.commit()
     return seed
@@ -78,7 +80,9 @@ def economy_numbers(day):
     """What economy.sql wants to know."""
     return dict(day=day, kept=R.WOOD_KEPT, wall=R.WALL_WOOD, labour=[R.LABOUR[m] for m in R.MAKING], wood=[R.WOOD_IN.get(m, 0) for m in R.MAKING], metal=[R.METAL_IN.get(m, 0) for m in R.MAKING],
                 farms=[int(R.FARMS.get(t[0], 0)) for t in R.TERRAIN],
-                crew=R.FARM_WORKERS, first=R.FARM_FIRST, feed=R.FEED_YIELD, eats=R.HORSE_EATS, breed=R.HORSE_BREED, grass=R.GRASS_SEASON, winter=R.WINTER_GRASS, hardy=R.HORSE_HARDY)
+                crew=R.FARM_WORKERS, first=R.FARM_FIRST, feed=R.FEED_YIELD, eats=R.HORSE_EATS, breed=R.HORSE_BREED, grass=R.GRASS_SEASON, winter=R.WINTER_GRASS, hardy=R.HORSE_HARDY,
+                everybody=R.known_to_all(), needs=[R.bit(m) if m in R.SUBJECTS else 0 for m in R.MAKING], farming=R.bit("farming"), farming_gain=R.FARMING_GAIN,
+                breeding=R.bit("breeding"), breeding_gain=R.BREEDING_GAIN)
 
 
 def seed_guns(rng, people, per100, make):
@@ -92,6 +96,24 @@ def seed_stores(rng, people):
     """The simple resources, as rules.EXTRAS says."""
     n = {str(i): int(people * e.get("start", 0) / 100 * rng.uniform(.5, 1.5)) for i, e in enumerate(R.EXTRAS)}
     return {k: v for k, v in n.items() if v}
+
+
+def seed_lore(rng, terr, towns, glass):
+    """Who knows what: [(bits, town)], for those who know anything."""
+    nb, near = neighbour_table(), set(glass)
+    for _ in range(R.LORE_NEAR):
+        near |= {int(k) for c in near for k in nb[c] if k >= 0}
+    out = []
+    for c in towns:
+        around = {int(terr[c])} | {int(terr[k]) for k in nb[c] if k >= 0}
+        sort = dict(bows=bool(around & set(R.WOODED)), wagons=True, farming=terr[c] == R.FARM, breeding=bool(around & {R.STEPPE}) or terr[c] == R.FARM and rng.random() < .3,
+                    medium=c in near, heavy=c in near)
+        bits = sum(R.bit(s) for s in R.SUBJECTS if rng.random() < R.LORE[s] and sort[s])
+        for s, first in R.BEFORE.items():
+            bits |= R.bit(first) if bits & R.bit(s) else 0
+        if bits:
+            out.append((bits, c))
+    return out
 
 
 def seed_ships(rng, terr, towns):

@@ -24,16 +24,12 @@ class Bad(ValueError):
 # --- the table --------------------------------------------------------------
 
 def rows(db):
-    """Every setting, in order. Empty if there is no game yet, or one from before this table took its present form."""
-    if not db.execute("SELECT 1 FROM pg_attribute WHERE attrelid=to_regclass('setting') AND attname='under'").fetchone():
-        return []
+    """Every setting, in order."""
     return [dict(r) for r in db.execute("SELECT * FROM setting ORDER BY ord").fetchall()]
 
 
 def tree(db):
     """The tech tree: [item], each with its links and its column: one past the last thing it needs."""
-    if not db.execute("SELECT to_regclass('tech_link') t").fetchone()["t"]:
-        return []
     items = {r["k"]: dict(r, links=[], column=0) for r in db.execute("SELECT * FROM tech ORDER BY ord").fetchall()}
     for r in db.execute("SELECT * FROM tech_link ORDER BY ord").fetchall():
         items[r["item"]]["links"].append(dict(needs=r["needs"], setting=r["setting"], words=r["words"]))

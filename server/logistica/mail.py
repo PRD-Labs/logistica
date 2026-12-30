@@ -149,10 +149,6 @@ def _handle(db, msg):
             return _disk(db, addr, data, False)
         if disks.is_outbox(data):                              # the bare OUTBOX will do, whatever his machine calls it
             return _disk(db, addr, data, True)
-        if a.get_content_maintype() == "text":
-            text += "\n" + disks.from_petscii(data)
-    if "+++" in text and "LOGISTICA" in text.upper():
-        return _coded(db, addr, text)
     return _join(db, addr, str(msg.get("Subject", "")) + "\n" + text)
 
 
@@ -175,7 +171,7 @@ def _disk(db, addr, data, files):
     return out
 
 
-def _coded(db, addr, text, files=None):
+def _coded(db, addr, text, files):
     def complain(why):
         return _complain(db, addr, why)
     try:
@@ -188,17 +184,12 @@ def _coded(db, addr, text, files=None):
             kind, wid = cipher.peek(env)
             w = db.execute("SELECT * FROM warlord WHERE id=%s AND alive", (wid,)).fetchone()
             if kind != cipher.ORDERS:
-                continue                                  # a quoted report of ours
+                return complain("those are reports, not orders")
             if not w:
                 return complain(f"there is no warlord {wid}")
             plain = cipher.unseal(bytes(w["key"]), env)
-            db.execute("UPDATE warlord SET client=%s, files=coalesce(%s, files) WHERE id=%s", (W.client(plain), files, wid))
+            db.execute("UPDATE warlord SET client=%s, files=%s WHERE id=%s", (W.client(plain), files, wid))
             seq, edition, orders = W.unpack_orders(plain)
-        except W.Outdated as e:                           # nothing he writes will do until he has the new game
-            span = disks.due(db, w)
-            if span and w["email"]:
-                post(db, w["email"], "You need the new game", f"The clerk could not read what you sent: {e}.\n", (wid, *span[:2], False))
-            return f"refused: warlord {wid} has an old game"
         except (cipher.Garbled, W.BadOrder) as e:
             return complain(str(e))
         new = db.execute("INSERT INTO orders (warlord, seq, body) VALUES (%s,%s,%s) ON CONFLICT DO NOTHING RETURNING id",

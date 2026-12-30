@@ -14,7 +14,7 @@ import re
 M = 0xFFFFFFFF
 ALPHA = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"             # no I L O U
 VAL = {c: i for i, c in enumerate(ALPHA)} | {"O": 0, "I": 1, "L": 1}
-ORDERS, REPORT, RULEBOOK, UPDATE = 1, 2, 3, 4
+ORDERS, REPORT, UPDATE, WORDLIST = 1, 2, 4, 5
 BEGIN, END = "+++ LOGISTICA ULTIMA", "+++ ENDS"
 
 
